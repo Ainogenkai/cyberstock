@@ -185,6 +185,9 @@ const EN_US = {
     'trade.quantityTooHigh': 'Quantity is too high (maximum {max})',
     'trade.limitBuyNotFilled': 'Limit buy not filled: market price {price} is above your buy limit {limit}',
     'trade.limitSellNotFilled': 'Limit sell not filled: market price {price} is below your sell limit {limit}',
+    'trade.orderType': 'Order Type',
+    'trade.market': 'Market',
+    'trade.limit': 'Limit',
 
     // ==================== Auto Trade Page ====================
     'auto.title': 'Auto Trade Settings',

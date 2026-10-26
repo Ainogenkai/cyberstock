@@ -152,7 +152,7 @@ if os.path.exists(htaccess_path):
 # (历史事故: 全仓 775 权限打进压缩包, 服务器 1Panel 解压覆盖时报权限不足死循环)
 # ------------------------------------------------------------------------------
 EXECUTABLE_WHITELIST = {
-    'dev/preview.sh', 'dev/pack.sh', 'dev/fix-server-perms.sh',
+    'dev/preview.sh', 'dev/pack.sh', 'dev/fix-server-perms.sh', 'dev/verify.sh',
     'docker/entrypoint.sh', 'mcp_kurumi.py',
 }
 SKIP_DIRS = {'dev/.runtime', 'dist', '.git'}

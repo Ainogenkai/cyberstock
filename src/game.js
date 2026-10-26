@@ -32,6 +32,9 @@ class CyberStockApp {
             window.I18n.init ? window.I18n.init() : window.I18n.applyToDOM();
         }
         this.bindEvents();
+        // 应用用户上次选择的主题偏好
+        const savedTheme = localStorage.getItem('cyberstock_theme');
+        if (savedTheme) this.applyTheme(savedTheme);
         await this.checkAuth();
         this.startMarketPolling();
     }
@@ -109,8 +112,21 @@ class CyberStockApp {
         }
     }
 
-    async logout() {
-        try {
+    /**
+     * 交易成功后统一刷新: 余额/持仓、当前标的盘口与 K 线、大盘行情列表。
+     * 避免各交易入口刷新不一致 (如买入漏刷余额/持仓需手动刷新页面)。
+     */
+    async refreshAfterTrade(code) {
+        await this.checkAuth();
+        await this.fetchPortfolio(true);
+        if (code) {
+            await this.fetchStockDetail(code, true);
+            this.fetchCandles(code);
+        }
+        await this.fetchMarketQuotes(true);
+    }
+
+    async logout() {        try {
             await this.api('/api/auth.php?action=logout');
         } catch (e) {}
         localStorage.removeItem('cyberstock_token');
@@ -141,7 +157,7 @@ class CyberStockApp {
             if (activePage && activePage.id === 'auto-trade-page') {
                 this.fetchAutoTradeStrategies(true);
             }
-        }, 3000);
+        }, this.getRefreshRate());
     }
 
     async fetchMarketQuotes(silent = false) {
@@ -161,8 +177,11 @@ class CyberStockApp {
     }
 
     async fetchStockDetail(code, silent = false) {
+        // 竞态防护: 快速切换股票时, 旧请求的迟到响应直接丢弃
+        const seq = (this._detailSeq = (this._detailSeq || 0) + 1);
         try {
             const data = await this.api(`/api/market.php?action=detail&code=${encodeURIComponent(code)}`);
+            if (seq !== this._detailSeq) return;
             this.selectedStock = data.stock;
             this.renderStockDetail();
         } catch (err) {
@@ -171,8 +190,10 @@ class CyberStockApp {
     }
 
     async fetchCandles(code) {
+        const seq = (this._candleSeq = (this._candleSeq || 0) + 1);
         try {
             const data = await this.api(`/api/market.php?action=candles&code=${encodeURIComponent(code)}&limit=60`);
+            if (seq !== this._candleSeq) return;
             this.candles = data.candles || [];
             this.drawKLine();
         } catch (err) {
@@ -222,6 +243,11 @@ class CyberStockApp {
 
         const { field, order } = this.currentSort;
         filtered.sort((a, b) => {
+            // 可交易标的永远置顶 (与后端排序一致), 组内再按用户选择的列排序
+            const at = a.tradable ? 0 : 1;
+            const bt = b.tradable ? 0 : 1;
+            if (at !== bt) return at - bt;
+
             let va = a[field], vb = b[field];
             if (field === 'price') { va = a.current_price; vb = b.current_price; }
             if (field === 'change') { va = a.change_percent; vb = b.change_percent; }
@@ -235,14 +261,16 @@ class CyberStockApp {
             const diffClass = s.change > 0 ? 'up' : (s.change < 0 ? 'down' : '');
             const sign = s.change > 0 ? '+' : '';
             const isLocked = (s.is_unlocked === false);
+            const isFrozen = (s.is_frozen === true);
             const lockBadge = isLocked ? ('<span style="color:#faad14; font-size:11px; margin-left:4px;">🔒满' + s.unlock_required_users + '人</span>') : '';
+            const frozenBadge = isFrozen ? ('<span style="color:#8a8a8a; font-size:11px; margin-left:4px;">🌙休市</span>') : '';
             const isStarred = this.watchlist.has(s.code);
             return `
-                <div class="stock-item ${isSelected ? 'active' : ''} ${isLocked ? 'locked-stock' : ''}" onclick="window.game.selectStock('${s.code}')">
+                <div class="stock-item ${isSelected ? 'active' : ''} ${isLocked ? 'locked-stock' : ''} ${isFrozen ? 'frozen-stock' : ''}" onclick="window.game.selectStock('${s.code}')">
                     <div class="stock-item-info">
                         <div class="name">
                             <span class="star-icon ${isStarred ? 'starred' : ''}" style="cursor:pointer; margin-right:4px; font-size:13px; color:${isStarred ? '#ffd700' : 'var(--text-muted)'};" onclick="event.stopPropagation(); window.game.toggleWatchlist('${s.code}')" title="${isStarred ? '取消自选' : '添加自选'}">${isStarred ? '⭐' : '☆'}</span>
-                            ${this.escape(s.name)}${lockBadge}
+                            ${this.escape(s.name)}${lockBadge}${frozenBadge}
                         </div>
                         <div class="code">${s.code}</div>
                     </div>
@@ -338,10 +366,19 @@ class CyberStockApp {
             }
         }
 
-        // 渲染五档买卖盘口
+        // 渲染五档买卖盘口 (先清空全部档位, 避免上一只股票/已吃光档位的残影)
+        for (let i = 1; i <= 5; i++) {
+            ['ask', 'bid'].forEach(side => {
+                const pEl = document.getElementById(`${side}${i}-price`);
+                const vEl = document.getElementById(`${side}${i}-vol`);
+                if (pEl) { pEl.textContent = '—'; pEl.className = 'price'; }
+                if (vEl) vEl.textContent = '—';
+            });
+        }
         if (s.order_book) {
             s.order_book.asks.forEach((ask, idx) => {
                 const lvl = idx + 1;
+                if (lvl > 5 || !(ask.volume > 0)) return;
                 const pEl = document.getElementById(`ask${lvl}-price`);
                 const vEl = document.getElementById(`ask${lvl}-vol`);
                 if (pEl) {
@@ -353,6 +390,7 @@ class CyberStockApp {
 
             s.order_book.bids.forEach((bid, idx) => {
                 const lvl = idx + 1;
+                if (lvl > 5 || !(bid.volume > 0)) return;
                 const pEl = document.getElementById(`bid${lvl}-price`);
                 const vEl = document.getElementById(`bid${lvl}-vol`);
                 if (pEl) {
@@ -420,7 +458,7 @@ class CyberStockApp {
             const p = maxPrice - ((maxPrice - minPrice) / 5) * i;
             kCtx.fillStyle = '#8b949e';
             kCtx.font = '10px sans-serif';
-            kCtx.fillText(p.toFixed(2), kWidth - 40, y + 3);
+            kCtx.fillText(p.toFixed(this.priceDecimals(maxPrice)), kWidth - 40, y + 3);
         }
 
         const upColor = '#ff4d4f';
@@ -454,6 +492,15 @@ class CyberStockApp {
         });
     }
 
+    /** 按价格量级返回图表刻度小数位 (小价格标的如日元显示更多位) */
+    priceDecimals(ref) {
+        const v = Math.abs(ref);
+        if (v >= 100) return 2;
+        if (v >= 1) return 3;
+        if (v >= 0.01) return 4;
+        return 6;
+    }
+
     // ==============================================================
     // 5. 交易下单逻辑 (买入、卖出、融券做空、买券平仓)
     // ==============================================================
@@ -462,10 +509,8 @@ class CyberStockApp {
         if (!stock) return;
 
         const buyCode = document.getElementById('buy-code');
-        const buyPrice = document.getElementById('buy-price');
         const buyName = document.getElementById('buy-name');
         if (buyCode) buyCode.value = stock.code;
-        if (buyPrice) buyPrice.value = stock.current_price.toFixed(2);
         if (buyName) buyName.textContent = stock.name;
 
         const sellCode = document.getElementById('sell-code');
@@ -527,18 +572,24 @@ class CyberStockApp {
         }
     }
 
+    /** 取标的当前市场价 (买入按盘口成交, 无法指定价格) */
+    getMarketPrice(code) {
+        const s = (this.stocks || []).find(x => x.code === code) || (this.selectedStock && this.selectedStock.code === code ? this.selectedStock : null);
+        return s ? (parseFloat(s.current_price) || 0) : 0;
+    }
+
     updateTradeEstimates() {
         const availCash = this.currentUser ? this.currentUser.balance : 0;
 
-        // 1. 买入面板联动
+        // 1. 买入面板联动 (按盘口现价估算; 实际成交以吃档滑点为准)
         const buyCode = document.getElementById('buy-code')?.value.trim();
-        const buyPrice = parseFloat(document.getElementById('buy-price')?.value) || 0;
+        const buyPrice = this.getMarketPrice(buyCode);
         const buyQty = parseInt(document.getElementById('buy-quantity')?.value) || 0;
         const buyAvail = document.getElementById('buy-available');
         const buyEst = document.getElementById('buy-estimate');
 
         if (buyAvail) buyAvail.textContent = '¥' + availCash.toLocaleString('zh-CN', {minimumFractionDigits:2});
-        if (buyEst) buyEst.textContent = (buyQty > 0 && buyPrice > 0) ? ('¥' + (buyQty * buyPrice).toFixed(2)) : '--';
+        if (buyEst) buyEst.textContent = (buyQty > 0 && buyPrice > 0) ? ('¥' + (buyQty * buyPrice).toFixed(2) + ' 起 (按盘口逐档成交, 大单有滑点)') : '--';
 
         // 2. 卖出面板联动 (匹配个人实际持仓)
         const sellCode = document.getElementById('sell-code')?.value.trim();
@@ -588,9 +639,11 @@ class CyberStockApp {
 
     setTradeQuantity(type, ratio) {
         if (type === 'buy') {
-            const price = parseFloat(document.getElementById('buy-price')?.value) || 0;
+            const code = document.getElementById('buy-code')?.value.trim();
+            const price = this.getMarketPrice(code);
             const availCash = this.currentUser ? this.currentUser.balance : 0;
             if (price <= 0 || availCash <= 0) return;
+            // 市价买入无深度上限: 订单簿吃光后系统会当场外推补档 (凸性滑点由成交均价体现)
             const maxShares = Math.floor(availCash / price);
             const qty = Math.floor(maxShares * ratio);
             const buyQtyEl = document.getElementById('buy-quantity');
@@ -636,21 +689,66 @@ class CyberStockApp {
         }
     }
 
+    // 订单类型切换：仅卖出面板有 (买入按盘口成交无法定价); 限价时价格必填
+    updateOrderTypeUI(type) {
+        if (type !== 'sell') {
+            return; // 买入面板已无订单类型/价格输入
+        }
+        const orderType = document.getElementById('sell-order-type')?.value || 'MARKET';
+        const priceInput = document.getElementById('sell-price');
+        const isLimit = orderType === 'LIMIT';
+        if (priceInput) {
+            priceInput.disabled = !isLimit;
+            priceInput.placeholder = isLimit ? '请输入限价' : '市价成交';
+            priceInput.required = isLimit;
+        }
+        this.updateTradeEstimates();
+    }
+
+    /**
+     * 返回该标的当前不可交易的原因 (休市冻结/未解锁/停牌); 可交易则返回空字符串。
+     * 与后端 engine/short 的拦截逻辑保持一致。
+     */
+    tradeBlockReason(code) {
+        if (!code) return '';
+        const s = (this.stocks || []).find(x => x.code === code);
+        if (!s) return '';
+        if (s.is_unlocked === false) {
+            return `${s.name}(${code}) 尚未解禁：需全服满 ${s.unlock_required_users} 人方可交易`;
+        }
+        if (s.is_frozen === true) {
+            return `${s.name}(${code}) 当前休市冻结，无法交易（A 股交易时段为工作日 9:30-11:30 / 13:00-15:00）`;
+        }
+        if (s.status && s.status !== 'TRADING') {
+            return `${s.name}(${code}) 当前不可交易（状态：${s.status}）`;
+        }
+        return '';
+    }
+
     async submitBuy() {
         const code = document.getElementById('buy-code')?.value.trim();
         const qty = parseInt(document.getElementById('buy-quantity')?.value) || 0;
         if (!code || qty <= 0) return this.showToast('请输入股票代码和买入数量', 'error');
 
+        // 休市/未解锁/停牌 前端拦截 (与后端一致, 避免无谓请求)
+        const blk = this.tradeBlockReason(code);
+        if (blk) return this.showToast(blk, 'error');
+
+        // 买入固定为市价单: 按订单簿逐档成交, 价格由盘口决定 (无法指定)
         const reqId = 'req_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
         try {
             const res = await this.api('/api/trade.php?action=buy', {
                 method: 'POST',
-                body: JSON.stringify({ stock_code: code, quantity: qty, client_req_id: reqId })
+                body: JSON.stringify({ stock_code: code, quantity: qty, order_type: 'MARKET', limit_price: 0, client_req_id: reqId })
             });
-            this.showToast('买入成功！' + (res.stock_name || code) + ' ' + qty + ' 股', 'success');
-            await this.checkAuth();
-            this.fetchStockDetail(code);
-            this.fetchMarketQuotes();
+            const filled = parseInt(res.quantity) || 0;
+            if (filled > 0 && filled < qty) {
+                // 部分成交: 盘口被吃光, 未成交部分资金已退回
+                this.showToast(`盘口流动性不足：实际成交 ${filled} 股 @均价 ¥${res.executed_price}，未成交部分资金已退回`, 'info');
+            } else {
+                this.showToast(`买入成功！${res.stock_name || code} ${filled || qty} 股 @均价 ¥${res.executed_price}`, 'success');
+            }
+            await this.refreshAfterTrade(code);
         } catch (err) {
             this.showToast(err.message, 'error');
         }
@@ -662,6 +760,10 @@ class CyberStockApp {
         if (!code) return this.showToast('请选择或输入要卖出的股票代码', 'error');
         if (qty <= 0) return this.showToast('请输入有效的卖出数量 (必须大于 0)', 'error');
 
+        // 休市/未解锁/停牌 前端拦截
+        const blk = this.tradeBlockReason(code);
+        if (blk) return this.showToast(blk, 'error');
+
         // 前端即时校验持仓
         const holding = (this.longPositions || []).find(p => p.stock_code === code);
         const holdQty = holding ? holding.available_quantity : 0;
@@ -669,20 +771,26 @@ class CyberStockApp {
             return this.showToast(`持仓不足！您当前持有该股票 ${holdQty} 股，无法卖出 ${qty} 股`, 'error');
         }
 
+        // 订单类型：市价 / 限价
+        const orderType = document.getElementById('sell-order-type')?.value === 'LIMIT' ? 'LIMIT' : 'MARKET';
+        let limitPrice = 0;
+        if (orderType === 'LIMIT') {
+            limitPrice = parseFloat(document.getElementById('sell-price')?.value) || 0;
+            if (limitPrice <= 0) return this.showToast('限价卖出请输入有效的限价', 'error');
+        }
+
         const reqId = 'req_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
         try {
             const res = await this.api('/api/trade.php?action=sell', {
                 method: 'POST',
-                body: JSON.stringify({ stock_code: code, quantity: qty, client_req_id: reqId })
+                body: JSON.stringify({ stock_code: code, quantity: qty, order_type: orderType, limit_price: limitPrice, client_req_id: reqId })
             });
             this.showToast(`🎉 卖出成功！${res.stock_name || code} ${qty} 股已成交，回款 ¥${(res.trade_amount || 0).toLocaleString('zh-CN', {minimumFractionDigits:2})}`, 'success');
             // 清空卖出数量，避免重复点击
             const sellQtyInput = document.getElementById('sell-quantity');
             if (sellQtyInput) sellQtyInput.value = '';
-            await this.checkAuth();
-            await this.fetchPortfolio(true);
+            await this.refreshAfterTrade(code);
             this.syncTradeStock(code);
-            this.fetchMarketQuotes();
         } catch (err) {
             this.showToast(err.message, 'error');
         }
@@ -700,9 +808,7 @@ class CyberStockApp {
                 body: JSON.stringify({ stock_code: code, quantity: qty, client_req_id: reqId })
             });
             this.showToast('融券开空成功！锁定保证金 ¥' + (res.locked_margin || 0), 'success');
-            await this.checkAuth();
-            this.fetchStockDetail(code);
-            this.fetchMarketQuotes();
+            await this.refreshAfterTrade(code);
         } catch (err) {
             this.showToast(err.message, 'error');
         }
@@ -720,9 +826,7 @@ class CyberStockApp {
                 body: JSON.stringify({ stock_code: code, quantity: qty, client_req_id: reqId })
             });
             this.showToast('平仓成功！退回资金 ¥' + (res.returned_cash || 0), 'success');
-            await this.checkAuth();
-            this.fetchStockDetail(code);
-            this.fetchMarketQuotes();
+            await this.refreshAfterTrade(code);
         } catch (err) {
             this.showToast(err.message, 'error');
         }
@@ -731,6 +835,47 @@ class CyberStockApp {
     // ==============================================================
     // 6. 个人资产、持仓与成交流水
     // ==============================================================
+    renderMyOrders(orders) {
+        const tbody = document.getElementById('portfolio-orders-tbody');
+        if (!tbody) return;
+        if (!orders.length) {
+            tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; color:var(--text-muted);">暂无挂单</td></tr>';
+            return;
+        }
+        tbody.innerHTML = orders.map(o => {
+            const dir = o.direction === 'BUY'
+                ? '<span class="price up">买入</span>'
+                : (o.direction === 'SELL' ? '<span class="price down">卖出</span>' : this.escape(o.direction));
+            const statusText = o.status === 'PARTIALLY_FILLED' ? '部分成交' : '待成交';
+            return `
+                <tr>
+                    <td>${this.escape(o.created_time)}</td>
+                    <td><strong>${this.escape(o.stock_name)}</strong> (${this.escape(o.stock_code)})</td>
+                    <td>${dir}</td>
+                    <td>¥${parseFloat(o.price).toFixed(2)}</td>
+                    <td>${o.quantity}</td>
+                    <td>${o.remaining_quantity}</td>
+                    <td>${statusText}</td>
+                    <td><button class="btn-small btn-secondary" onclick="window.game.cancelOrder(${o.id})">撤单</button></td>
+                </tr>
+            `;
+        }).join('');
+    }
+
+    async cancelOrder(orderId) {
+        if (!confirm('确认撤销该挂单？')) return;
+        try {
+            await this.api('/api/trade.php?action=cancel_order', {
+                method: 'POST',
+                body: JSON.stringify({ order_id: orderId })
+            });
+            this.showToast('撤单成功', 'success');
+            await this.fetchPortfolio(true);
+        } catch (e) {
+            this.showToast(e.message, 'error');
+        }
+    }
+
     async fetchPortfolio(silent = false) {
         try {
             const data = await this.api('/api/portfolio.php?action=overview');
@@ -792,6 +937,12 @@ class CyberStockApp {
 
             this.longPositions = data.long_positions || [];
             this.shortPositions = data.short_positions || [];
+
+            // 当前挂单 (未成交限价单, 支持撤单)
+            try {
+                const ordData = await this.api('/api/portfolio.php?action=my_orders');
+                this.renderMyOrders(ordData.orders || []);
+            } catch (ordErr) { /* 挂单面板加载失败不阻塞资产页 */ }
 
             const longTbody = document.getElementById('portfolio-holdings-tbody');
             if (longTbody) {
@@ -958,6 +1109,64 @@ class CyberStockApp {
                     </tr>
                 `).join('');
             }
+
+            // 行情源健康 (真实锚拉取记录)
+            try {
+                const mmData = await this.api('/api/admin.php?action=market_maker');
+                const feed = mmData.feed || {};
+
+                // 系统体检卡片 (守恒状态 / 自动冻结告警 / 手动体检与解冻)
+                const health = mmData.health || {};
+                const cons = mmData.conservation || {};
+                const stEl = document.getElementById('admin-health-state');
+                const sumEl = document.getElementById('admin-health-summary');
+                const detEl = document.getElementById('admin-health-detail');
+                const unfreezeBtn = document.getElementById('admin-health-unfreeze-btn');
+                const frozen = health.state === 'FROZEN';
+                if (stEl) {
+                    stEl.innerHTML = frozen
+                        ? '<span class="price down">已冻结 (发现异常，交易暂停)</span>'
+                        : '<span class="price up">正常</span>';
+                }
+                if (sumEl) {
+                    const cashOk = Math.abs(parseFloat(cons.cash_diff || 0)) < 0.01;
+                    const sharesOk = parseInt(cons.shares_diff || 0) === 0;
+                    sumEl.innerHTML = `现金守恒: <strong>${cashOk ? '✓ 差额 0' : '✗ 差额 ' + cons.cash_diff}</strong>` +
+                        ` ｜ 股票守恒: <strong>${sharesOk ? '✓ 差额 0' : '✗ 差额 ' + cons.shares_diff + ' 股'}</strong>` +
+                        (health.checked_at ? ` ｜ 最近检查: ${String(health.checked_at).replace('T', ' ').slice(0, 19)}` : '');
+                }
+                if (detEl) {
+                    if (frozen && health.detail) {
+                        detEl.style.display = 'block';
+                        detEl.textContent = '冻结原因: ' + health.detail;
+                    } else {
+                        detEl.style.display = 'none';
+                    }
+                }
+                if (unfreezeBtn) unfreezeBtn.style.display = frozen ? 'inline-block' : 'none';
+
+                const lastEl = document.getElementById('admin-feed-last');
+                if (lastEl) {
+                    lastEl.textContent = feed.last_checked_at
+                        ? `(最近拉取: ${String(feed.last_checked_at).replace('T', ' ').slice(0, 19)})`
+                        : '(尚未拉取过 — 后台引擎未运行?)';
+                }
+                const fTbody = document.getElementById('admin-feed-table-body');
+                if (fTbody) {
+                    const rows = feed.recent || [];
+                    fTbody.innerHTML = rows.length === 0
+                        ? '<tr><td colspan="5" style="text-align:center; color:var(--text-secondary);">暂无拉取记录</td></tr>'
+                        : rows.map(f => `
+                            <tr>
+                                <td>${this.escape(f.source)}</td>
+                                <td>${f.success === 't' || f.success === true ? '<span class="price up">成功</span>' : '<span class="price down">失败</span>'}</td>
+                                <td>${f.updated_count}</td>
+                                <td style="max-width:320px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${this.escape(f.message || '')}">${this.escape(f.message || '-')}</td>
+                                <td>${String(f.checked_at).replace('T', ' ').slice(0, 19)}</td>
+                            </tr>
+                        `).join('');
+                }
+            } catch (fe) { /* 行情源信息加载失败不阻塞管理后台 */ }
         } catch (e) {
             this.showToast('加载管理后台失败: ' + e.message, 'error');
         }
@@ -1349,6 +1558,68 @@ class CyberStockApp {
         }
     }
 
+    // ==============================================================
+    // 设置面板 (主题 / 行情刷新速度 / 语言 / 时间控制)
+    // ==============================================================
+    openSettingsModal() {
+        const modal = document.getElementById('settings-modal');
+        // 同步当前偏好到面板控件
+        const themeSel = document.getElementById('theme-select');
+        if (themeSel) themeSel.value = this.getCurrentTheme();
+        const rateSel = document.getElementById('refresh-rate');
+        if (rateSel) rateSel.value = String(this.getRefreshRate());
+        const langSel = document.getElementById('language-select');
+        if (langSel && window.I18n) langSel.value = window.I18n.getCurrentLanguage();
+        const pauseBtn = document.getElementById('time-pause-btn');
+        if (pauseBtn) pauseBtn.textContent = this.isTimePaused ? '继续' : '暂停';
+        if (modal) modal.classList.add('active');
+    }
+
+    closeSettingsModal() {
+        const modal = document.getElementById('settings-modal');
+        if (modal) modal.classList.remove('active');
+    }
+
+    // 读取当前主题 (dark / light / festival)
+    getCurrentTheme() {
+        if (document.body.classList.contains('festival-theme')) return 'festival';
+        if (document.body.classList.contains('light-theme')) return 'light';
+        return 'dark';
+    }
+
+    // 应用主题：切换 body class 并持久化
+    applyTheme(theme) {
+        document.body.classList.remove('light-theme', 'festival-theme');
+        if (theme === 'light') document.body.classList.add('light-theme');
+        else if (theme === 'festival') document.body.classList.add('festival-theme');
+        try { localStorage.setItem('cyberstock_theme', theme); } catch (e) {}
+        this.drawKLine();
+    }
+
+    // 读取用户偏好刷新间隔 (默认 3000ms)
+    getRefreshRate() {
+        const v = parseInt(localStorage.getItem('cyberstock_refresh_rate') || '3000', 10);
+        return (v === 1000 || v === 3000 || v === 5000) ? v : 3000;
+    }
+
+    // 重设行情轮询间隔
+    setRefreshRate(rate) {
+        const v = parseInt(rate, 10);
+        try { localStorage.setItem('cyberstock_refresh_rate', String(v)); } catch (e) {}
+        if (this.pollingTimer) clearInterval(this.pollingTimer);
+        this.pollingTimer = setInterval(() => {
+            this.fetchMarketQuotes(true);
+            this.fetchEventsBanner();
+            if (this.selectedStock) {
+                this.fetchStockDetail(this.selectedStock.code, true);
+                this.fetchCandles(this.selectedStock.code);
+            }
+            const activePage = document.querySelector('.page.active');
+            if (activePage && activePage.id === 'portfolio-page') this.fetchPortfolio(true);
+            if (activePage && activePage.id === 'auto-trade-page') this.fetchAutoTradeStrategies(true);
+        }, v);
+    }
+
     openChangePasswordModal() {
         const modal = document.getElementById('change-password-modal');
         const err = document.getElementById('change-password-error');
@@ -1565,7 +1836,6 @@ class CyberStockApp {
 
         // 数量与价格输入即时联动预估
         document.getElementById('buy-quantity')?.addEventListener('input', () => this.updateTradeEstimates());
-        document.getElementById('buy-price')?.addEventListener('input', () => this.updateTradeEstimates());
         document.getElementById('sell-quantity')?.addEventListener('input', () => this.updateTradeEstimates());
         document.getElementById('sell-price')?.addEventListener('input', () => this.updateTradeEstimates());
         document.getElementById('short-open-quantity')?.addEventListener('input', () => this.updateTradeEstimates());
@@ -1608,9 +1878,57 @@ class CyberStockApp {
         document.getElementById('logout-btn')?.addEventListener('click', () => this.logout());
 
         document.getElementById('theme-toggle')?.addEventListener('click', () => {
-            document.body.classList.toggle('light-theme');
-            this.drawKLine();
+            const next = this.getCurrentTheme() === 'light' ? 'dark' : 'light';
+            this.applyTheme(next);
+            const themeSel = document.getElementById('theme-select');
+            if (themeSel) themeSel.value = next;
         });
+
+        // 设置面板开关
+        document.getElementById('settings-btn')?.addEventListener('click', () => this.openSettingsModal());
+        document.getElementById('close-settings')?.addEventListener('click', () => this.closeSettingsModal());
+        // 点击遮罩关闭设置面板 (仅当点击区域是遮罩本身)
+        document.getElementById('settings-modal')?.addEventListener('click', (e) => {
+            if (e.target && e.target.id === 'settings-modal') this.closeSettingsModal();
+        });
+        // 主题切换
+        document.getElementById('theme-select')?.addEventListener('change', (e) => this.applyTheme(e.target.value));
+        // 行情刷新速度
+        document.getElementById('refresh-rate')?.addEventListener('change', (e) => this.setRefreshRate(e.target.value));
+        // 语言切换
+        document.getElementById('language-select')?.addEventListener('change', (e) => {
+            if (window.I18n && window.I18n.setLanguage) window.I18n.setLanguage(e.target.value);
+        });
+
+        // 时间控制：暂停/继续为本地偏好开关 (后端 tick 推进由服务端调度)
+        document.getElementById('time-pause-btn')?.addEventListener('click', () => {
+            this.isTimePaused = !this.isTimePaused;
+            const btn = document.getElementById('time-pause-btn');
+            if (btn) btn.textContent = this.isTimePaused ? '继续' : '暂停';
+            this.showToast(this.isTimePaused ? '已暂停本地行情刷新' : '已恢复本地行情刷新', 'info');
+            if (this.isTimePaused) {
+                if (this.pollingTimer) clearInterval(this.pollingTimer);
+                this.pollingTimer = null;
+            } else {
+                this.startMarketPolling();
+            }
+        });
+        // 跳过：刷新一次行情，触发服务端按需推进
+        document.getElementById('time-skip-btn')?.addEventListener('click', () => {
+            this.fetchMarketQuotes();
+            if (this.selectedStock) {
+                this.fetchStockDetail(this.selectedStock.code, true);
+                this.fetchCandles(this.selectedStock.code);
+            }
+            this.fetchEventsBanner();
+            this.showToast('已刷新行情', 'info');
+        });
+
+        // 订单类型切换 (仅卖出面板有市价/限价; 买入按盘口成交无法定价)
+        document.getElementById('sell-order-type')?.addEventListener('change', () => {
+            this.updateOrderTypeUI('sell');
+        });
+        this.updateOrderTypeUI('sell');
 
         document.getElementById('admin-create-invite-btn')?.addEventListener('click', () => {
             const code = prompt('输入新邀请码 (留空自动生成):', '');
@@ -1628,6 +1946,29 @@ class CyberStockApp {
         document.getElementById('admin-pause-market-btn')?.addEventListener('click', () => {
             this.api('/api/admin.php?action=market_toggle_pause', { method: 'POST' })
                 .then(r => this.showToast(r.is_paused ? '市场已暂停' : '市场已恢复', 'info'))
+                .catch(e => this.showToast(e.message, 'error'));
+        });
+
+        document.getElementById('admin-health-check-btn')?.addEventListener('click', () => {
+            this.api('/api/admin.php?action=health_check', { method: 'POST' })
+                .then(r => {
+                    const ok = r.report && r.report.ok;
+                    this.showToast(ok ? '体检通过：钱/股完全守恒' : '体检异常，市场已自动冻结', ok ? 'success' : 'error');
+                    this.loadAdminDashboard();
+                })
+                .catch(e => {
+                    this.showToast(e.message, 'error');
+                    this.loadAdminDashboard();
+                });
+        });
+
+        document.getElementById('admin-health-unfreeze-btn')?.addEventListener('click', () => {
+            if (!confirm('复检通过后将解除市场冻结并恢复交易，确认执行？')) return;
+            this.api('/api/admin.php?action=health_unfreeze', { method: 'POST' })
+                .then(() => {
+                    this.showToast('市场已解冻并恢复交易', 'success');
+                    this.loadAdminDashboard();
+                })
                 .catch(e => this.showToast(e.message, 'error'));
         });
 

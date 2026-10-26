@@ -1,12 +1,12 @@
 # 赛博多人股市 (Cyber Stock Simulator)
 
-![Version](https://img.shields.io/badge/version-v1.0.0-blue) ![License](https://img.shields.io/badge/license-MIT-green)
+![Version](https://img.shields.io/badge/version-v2.0.0-blue) ![License](https://img.shields.io/badge/license-MIT-green)
 
 基于开源项目 [Stock-simulator](https://github.com/ljy969/Stock-simulator)（MIT License, Copyright (c) 2026 MOX）改造的**简体中文优先、支持多人同时在线交易的虚拟股票市场**。专供私人社群、群友娱乐与策略对抗。
 
-本项目为上述开源项目的衍生改造作品，遵循 MIT 许可证发布，版权与许可全文见根目录 [LICENSE](LICENSE)。主要改造包括：服务端权威撮合、多人实时交易、融券做空与强平、自动交易策略引擎、成就与自选股系统、AstrBot MCP 操盘手接入等。
+本项目为上述开源项目的衍生改造作品，遵循 MIT 许可证发布，版权与许可全文见根目录 [LICENSE](LICENSE)。主要改造包括：服务端权威撮合、多人实时交易、融券做空与强平、自动交易策略引擎、成就与自选股系统、AstrBot MCP 操盘手接入等。2.0 新增：真实行情锚定（腾讯/汇率多源）、五档订单簿撮合与系统做市、限价挂单与撤单、钱/股守恒提交前门禁与自动冻结体检、发版门禁与并发折磨测试。
 
-> **v1.0.0 正式版** — 首个全功能可用版本。当前版本号见仓库根目录 `VERSION` 文件；容器启动时也会打印版本横幅。
+> **v2.0.0** — 真实锚定行情、五档订单簿撮合、系统做市与撤单、钱/股守恒机器门禁全面落地，运行时升级至 PHP 8.5.12。版本变更明细见 [CHANGELOG.md](CHANGELOG.md)；当前版本号见仓库根目录 `VERSION` 文件，容器启动时也会打印版本横幅。
 
 ---
 
@@ -26,17 +26,15 @@
 ## 二、技术选型与目录结构
 
 - **前端：** 原生 HTML5 + CSS3 + JavaScript (ES6+)，Canvas 2D 自绘 K 线图与成交量柱状图，五档深度盘口。
-- **后端：** PHP 8.2（轻量、低开销、高并发事务处理、PDO-pgSQL）。
+- **后端：** PHP 8.5.12（轻量、低开销、高并发事务处理、PDO-pgSQL）。
 - **数据库：** PostgreSQL 16（ACID 强事务、行级锁 `FOR UPDATE`、高可靠持久化卷）。
 - **部署方式：** Docker Compose，深度兼容 1Panel 图形化面板一键管理。
 - **反向代理：** OpenResty / Nginx 统一提供 HTTPS 访问与证书管理。
 
 ```text
 ├── docker-compose.yml       # 1Panel 兼容的 Docker Compose 编排文件
-├── Dockerfile               # PHP 8.2 + Apache + pgsql 运行环境镜像构建
+├── Dockerfile               # PHP 8.5.12 + Apache + pgsql 运行环境镜像构建
 ├── .env.example             # 环境变量配置模板
-├── database/
-│   └── init.sql             # PostgreSQL 12 张表结构初始化及种子数据
 ├── docker/
 │   └── php.ini              # PHP 性能调优与安全配置
 ├── src/
@@ -46,24 +44,48 @@
 │   ├── stockData.js         # 股票池元数据定义
 │   ├── i18n.js              # 国际化管理器
 │   ├── locales/
-│   │   └── zh-CN.js         # 简体中文词典 (100% 覆盖)
+│   │   ├── zh-CN.js         # 简体中文词典 (100% 覆盖)
+│   │   └── en-US.js         # 英文词典
 │   └── api/
-│       ├── config.php       # 全局参数、常量、响应助手
-│       ├── db.php           # PDO 单例与事务管理
-│       ├── auth.php         # 注册、登录、邀请码校验、Session 会话
-│       ├── market.php       # 统一行情报价、K线生成、五档盘口、Tick引擎
-│       ├── trade.php        # 现货买入、卖出、并发行级锁、价格冲击模型
-│       ├── short.php        # 做空开仓、平仓、维持保证金计算与强制平仓
-│       ├── events.php       # 玩家异动事件触发器与现实新闻映射
-│       ├── portfolio.php    # 个人资产概览、多空持仓、流水与成交明细
-│       └── admin.php        # 邀请码生成、用户资产调控、市场暂停审计
+│       ├── api.php          # 统一入口路由 (旧网址 /api/trade.php 等经改写仍可用)
+│       ├── core.php         # 配置/数据库/认证/工具 + 守恒体检引擎 + 单写者锁
+│       ├── trading.php      # 订单簿撮合/做市/跳价 + 买卖 + 做空开平/强平
+│       ├── account.php      # 注册登录 + 资产组合/签到救助 + 自动交易策略
+│       ├── market.php       # 真实锚行情抓取 + 市场 Tick + 新闻事件
+│       ├── admin.php        # 邀请码/资金调控/做市概览/系统体检面板
+│       ├── worker.php       # 常驻市场引擎 (3 秒 Tick + 10 分钟锚价拉取)
+│       └── init.sql         # 建表脚本 (唯一事实源; 应用启动自动自愈建表)
 ├── tests/
-│   ├── test_simulation.py  # 核心数学模型、做空强平与账目一致性验证
-│   ├── test_sql.py         # 数据库脚本表结构完整性验证
-│   ├── test_php_syntax.py  # 后端接口语法结构测试
-│   └── test_frontend.py    # 前端 DOM 与脚本绑定验证
+│   ├── test_simulation.py   # 核心数学模型、做空强平与账目一致性验证
+│   ├── test_sql.py          # 数据库脚本表结构完整性验证
+│   ├── test_php_syntax.py   # 后端接口语法结构测试
+│   ├── test_frontend.py     # 前端 DOM 与脚本绑定验证
+│   ├── test_acceptance.py   # HTTP 端到端验收 (买卖/做空/门禁/撤单/冻结解冻)
+│   └── test_concurrency.py  # 并发折磨测试 (随机乱操作 + 独立 SQL 守恒审计)
+├── dev/
+│   ├── verify.sh            # 发版门禁: 语法/静态/验收/压力/守恒 全绿才允许打包
+│   ├── pack.sh              # 部署打包 (门禁未通过拒绝出包)
+│   ├── preview.sh           # 本地免 Docker 一键预览 (见 5.1)
+│   ├── router.php           # 预览环境路由 (仿真 Apache 旧网址改写)
+│   ├── migrate-2.0.php      # 1.x → 2.0 存量数据迁移脚本
+│   └── fix-server-perms.sh  # 服务器端解压权限修复工具
+├── mcp_kurumi.py            # AstrBot MCP 操盘手服务 (只读挂载进容器, 随 entrypoint 启动)
+├── CHANGELOG.md             # 版本变更明细
+├── AUDIT-2.0.md             # 2.0 全面审核报告
+├── ASTRBOT_KURUMI_SETUP.md  # AstrBot 操盘手接入指南
 └── DEPLOY_1PANEL.md         # 1Panel 部署与 OpenResty 反代实战指南
 ```
+
+---
+
+## 二·补、2.0 一致性保障 (钱与股票的"不可造假"设计)
+
+2.0 把"钱/股守恒"从人工审查变成机器可验证的硬规则, 三道防线:
+
+1. **提交前门禁**: 每笔写事务提交前自动体检, 现金/股票不平则整笔撤销并自动冻结市场;
+2. **周期体检**: 每约 90 秒全身扫描, 异常自动冻结并在管理面板红字告警, 修复后管理员一键解冻;
+3. **单写者锁 + 折磨机器人**: 全市场共用一把写锁 (死锁结构性不可能),
+   `tests/test_concurrency.py` 以随机并发操作持续攻击系统, `dev/verify.sh` 一条命令全绿才允许打包。
 
 ---
 
@@ -131,8 +153,8 @@ docker compose ps
 ```
 
 启动完成后，通过浏览器访问 `http://服务器IP:8080` 即可畅玩！
-默认管理员账号：`admin`，默认密码：`CyberStock@2026`（建议首次登录后修改）。
-默认群友注册邀请码：`CYBER666`。
+默认管理员账号：`admin`，默认密码：**请自行修改**（初始密码见 `src/api/init.sql` 中的种子账户，首次登录后立即在管理后台改掉）。
+默认群友注册邀请码：**请自行修改**（初始值见 `src/api/init.sql` 与 `.env.example`，正式开放前务必替换）。
 详细 1Panel 部署与 OpenResty 域名 HTTPS 反向代理步骤，请参阅 [DEPLOY_1PANEL.md](./DEPLOY_1PANEL.md)。
 
 ### 5.1 本地免 Docker 部署快速预览 (开发调试)

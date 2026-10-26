@@ -1,4 +1,6 @@
-FROM php:8.2-apache
+# PHP 8.5.12: 修复 CVE-2026-109618 / CVE-2026-109619 (php2shell) 的修复版本 (2026-10-22 发布)
+# 锁死补丁号: 精确版本可复现, 避免 latest 漂移引入未验证变更
+FROM php:8.5.12-apache
 
 # 安装 PostgreSQL 驱动、系统基础依赖、Python 3 及 pip
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -14,8 +16,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # 安装 FastMCP 官方 SDK (仅锁 1.x: mcp 2.x 已移除 mcp.server.fastmcp 模块, 会导致导入即崩)
 RUN pip3 install --no-cache-dir --break-system-packages "mcp>=1.30,<2"
 
-# 安装 PHP 扩展 (pdo_pgsql, pgsql, opcache, mbstring 中文支持)
-RUN docker-php-ext-install pdo pdo_pgsql pgsql opcache mbstring
+# 安装 PHP 扩展 (pdo_pgsql, pgsql, mbstring 中文支持)
+# 注意: PHP 8.5 起 opcache 已成为内置且始终加载, 无需 (也无法) 再用 docker-php-ext-install 安装
+RUN docker-php-ext-install pdo pdo_pgsql pgsql mbstring
 
 # 应用生产级 PHP 配置 (display_errors=Off、opcache、时区)
 COPY docker/php.ini /usr/local/etc/php/php.ini

@@ -176,9 +176,8 @@
                                 <input type="text" id="buy-code" placeholder="输入代码" maxlength="6" data-i18n-placeholder="trade.codePlaceholder">
                                 <span id="buy-name" class="stock-name-tip"></span>
                             </div>
-                            <div class="form-row">
-                                <label data-i18n="trade.buyPrice">买入价格</label>
-                                <input type="number" id="buy-price" step="0.01">
+                            <div class="form-row info-row" style="margin-bottom:4px;">
+                                <span style="color:var(--text-secondary); font-size:12px;">💡 买入按盘口实时价成交，越买越贵（滑点），无需也无法指定价格</span>
                             </div>
                             <div class="form-row">
                                 <label data-i18n="trade.buyQuantity">买入数量</label>
@@ -201,6 +200,13 @@
                                 <label data-i18n="trade.stockCode">股票代码</label>
                                 <input type="text" id="sell-code" placeholder="输入代码" maxlength="6" data-i18n-placeholder="trade.codePlaceholder">
                                 <span id="sell-name" class="stock-name-tip"></span>
+                            </div>
+                            <div class="form-row">
+                                <label data-i18n="trade.orderType">订单类型</label>
+                                <select id="sell-order-type">
+                                    <option value="MARKET" data-i18n="trade.market">市价</option>
+                                    <option value="LIMIT" data-i18n="trade.limit">限价</option>
+                                </select>
                             </div>
                             <div class="form-row">
                                 <label data-i18n="trade.sellPrice">卖出价格</label>
@@ -508,6 +514,26 @@
                             </tbody>
                         </table>
                     </div>
+                    <div class="portfolio-holdings" style="margin-top:20px;">
+                        <h3>当前挂单 <span style="font-size:12px; color:var(--text-secondary); font-weight:normal;">(未成交的限价单可在此撤销)</span></h3>
+                        <table class="holdings-table">
+                            <thead>
+                                <tr>
+                                    <th>时间</th>
+                                    <th>股票</th>
+                                    <th>方向</th>
+                                    <th>委托价</th>
+                                    <th>委托量</th>
+                                    <th>未成交</th>
+                                    <th>状态</th>
+                                    <th>操作</th>
+                                </tr>
+                            </thead>
+                            <tbody id="portfolio-orders-tbody">
+                                <tr><td colspan="8" style="text-align:center; color:var(--text-muted);">暂无挂单</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
                     <div class="portfolio-records">
                         <h3 data-i18n="portfolio.recordsTitle">成交记录</h3>
                         <table class="records-table">
@@ -624,6 +650,30 @@
                             </thead>
                             <tbody id="admin-user-table-body"></tbody>
                         </table>
+                    </div>
+                    <div class="portfolio-holdings" style="margin-top:24px;" id="admin-health-card">
+                        <h3>🩺 系统体检 <span id="admin-health-state" style="font-size:13px; font-weight:normal;"></span></h3>
+                        <div id="admin-health-summary" style="font-size:13px; margin:8px 0; color:var(--text-secondary);">加载中...</div>
+                        <div id="admin-health-detail" style="font-size:12px; color:#ff5252; margin-bottom:10px; display:none; word-break:break-all;"></div>
+                        <div style="display:flex; gap:10px;">
+                            <button class="btn-secondary btn-small" id="admin-health-check-btn">立即体检</button>
+                            <button class="btn-primary btn-small" id="admin-health-unfreeze-btn" style="display:none;">解除冻结</button>
+                        </div>
+                        <p style="font-size:12px; color:var(--text-secondary); margin-top:8px;">
+                            每笔交易提交前自动核对"钱/股守恒"，并每约 90 秒全身扫描；发现异常会立即撤销问题交易并自动冻结市场，修复确认后才可解冻。
+                        </p>
+                    </div>
+                    <div class="portfolio-holdings" style="margin-top:24px;">
+                        <h3>📡 行情源健康 <span id="admin-feed-last" style="font-size:12px; color:var(--text-secondary); font-weight:normal;"></span></h3>
+                        <table class="holdings-table">
+                            <thead>
+                                <tr><th>数据源</th><th>结果</th><th>更新数</th><th>说明</th><th>拉取时间</th></tr>
+                            </thead>
+                            <tbody id="admin-feed-table-body"></tbody>
+                        </table>
+                        <p style="font-size:12px; color:var(--text-secondary); margin-top:8px;">
+                            常驻引擎每 10 分钟自动拉取一次真实锚价 (A 股开市时抓行情, 休市只抓汇率); 长时间无新记录说明后台引擎未运行。
+                        </p>
                     </div>
                 </div>
             </div>

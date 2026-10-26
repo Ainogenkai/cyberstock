@@ -1340,6 +1340,15 @@ body.festival-theme {
     background: rgba(88, 166, 255, 0.1);
 }
 
+/* 未解锁 / 休市冻结 标的: 灰显, 提示不可交易 */
+.stock-item.locked-stock,
+.stock-item.frozen-stock {
+    opacity: 0.55;
+}
+.stock-item.frozen-stock {
+    filter: grayscale(0.5);
+}
+
 .stock-item-info {
     flex: 0 0 40%;
 }

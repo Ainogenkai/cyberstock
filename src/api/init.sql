@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS users (
     id SERIAL PRIMARY KEY,
     username VARCHAR(50) NOT NULL UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
-    role VARCHAR(20) NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
+    role VARCHAR(20) NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin', 'system')),
     balance NUMERIC(18, 4) NOT NULL DEFAULT 1000000.0000 CHECK (balance >= 0),
     locked_margin NUMERIC(18, 4) NOT NULL DEFAULT 0.0000 CHECK (locked_margin >= 0),
     initial_fund NUMERIC(18, 4) NOT NULL DEFAULT 1000000.0000,
@@ -61,11 +61,11 @@ CREATE TABLE IF NOT EXISTS stocks (
     code VARCHAR(16) PRIMARY KEY,
     name VARCHAR(64) NOT NULL,
     industry VARCHAR(64) NOT NULL,
-    current_price NUMERIC(12, 4) NOT NULL CHECK (current_price > 0),
-    prev_close NUMERIC(12, 4) NOT NULL CHECK (prev_close > 0),
-    open_price NUMERIC(12, 4) NOT NULL CHECK (open_price > 0),
-    high_price NUMERIC(12, 4) NOT NULL CHECK (high_price > 0),
-    low_price NUMERIC(12, 4) NOT NULL CHECK (low_price > 0),
+    current_price NUMERIC(18, 6) NOT NULL CHECK (current_price > 0),
+    prev_close NUMERIC(18, 6) NOT NULL CHECK (prev_close > 0),
+    open_price NUMERIC(18, 6) NOT NULL CHECK (open_price > 0),
+    high_price NUMERIC(18, 6) NOT NULL CHECK (high_price > 0),
+    low_price NUMERIC(18, 6) NOT NULL CHECK (low_price > 0),
     volume BIGINT NOT NULL DEFAULT 0,
     amount NUMERIC(18, 4) NOT NULL DEFAULT 0,
     liquidity_depth BIGINT NOT NULL DEFAULT 50000, -- 市场深度基准股数
@@ -86,6 +86,9 @@ CREATE TABLE IF NOT EXISTS market_state (
     tick_count BIGINT NOT NULL DEFAULT 0,
     is_paused BOOLEAN NOT NULL DEFAULT FALSE,
     trading_phase VARCHAR(30) NOT NULL DEFAULT 'OPEN' CHECK (trading_phase IN ('OPEN', 'CLOSED', 'AUCTION')),
+    health_state VARCHAR(16) NOT NULL DEFAULT 'OK',   -- OK / FROZEN (体检异常自动冻结)
+    health_detail TEXT NOT NULL DEFAULT '',
+    health_checked_at TIMESTAMPTZ,
     last_tick_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     settings JSONB NOT NULL DEFAULT '{"tick_interval_sec": 3, "buy_fee_rate": 0.0003, "sell_fee_rate": 0.0013, "margin_rate": 1.0, "maintenance_margin_rate": 0.3, "price_limit_rate": 0.10, "circuit_threshold": 0.05}'::jsonb
 );
@@ -140,6 +143,8 @@ CREATE TABLE IF NOT EXISTS positions (
     available_quantity BIGINT NOT NULL DEFAULT 0 CHECK (available_quantity >= 0), -- T+1 或未锁定持仓
     avg_cost NUMERIC(12, 4) NOT NULL DEFAULT 0 CHECK (avg_cost >= 0),
     locked_margin NUMERIC(18, 4) NOT NULL DEFAULT 0 CHECK (locked_margin >= 0), -- 空头锁定的保证金
+    borrowed_system BIGINT NOT NULL DEFAULT 0 CHECK (borrowed_system >= 0), -- 做空借自系统券池的股数 (计入股票守恒)
+    borrowed_player BIGINT NOT NULL DEFAULT 0 CHECK (borrowed_player >= 0), -- 做空借自玩家券的股数 (合成头寸)
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT uq_user_stock_position UNIQUE (user_id, stock_code, position_type)
@@ -164,6 +169,8 @@ CREATE TABLE IF NOT EXISTS account_ledger (
 
 CREATE INDEX IF NOT EXISTS idx_account_ledger_user_id ON account_ledger (user_id);
 CREATE INDEX IF NOT EXISTS idx_account_ledger_created_at ON account_ledger (created_at DESC);
+-- 现金守恒外部注入项专用索引 (管理员调整 / 账户注销清算)
+CREATE INDEX IF NOT EXISTS idx_account_ledger_admin_adjust ON account_ledger (change_type) WHERE change_type IN ('ADMIN_ADJUST', 'ACCOUNT_DELETION');
 
 -- 10. K线数据表 (candles)
 CREATE TABLE IF NOT EXISTS candles (
@@ -181,6 +188,8 @@ CREATE TABLE IF NOT EXISTS candles (
 );
 
 CREATE INDEX IF NOT EXISTS idx_candles_lookup ON candles (stock_code, period, candle_time DESC);
+-- 保留期清理专用索引 (period + candle_time, 使按时间批量删除高效)
+CREATE INDEX IF NOT EXISTS idx_candles_time_cleanup ON candles (period, candle_time);
 
 -- 11. 市场事件表 (market_events)
 CREATE TABLE IF NOT EXISTS market_events (
@@ -290,6 +299,54 @@ CREATE TABLE IF NOT EXISTS auto_trade_logs (
 CREATE INDEX IF NOT EXISTS idx_auto_logs_user_time ON auto_trade_logs (user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_auto_logs_fail_time ON auto_trade_logs (created_at) WHERE success = FALSE;
 CREATE INDEX IF NOT EXISTS idx_auto_logs_ok_time ON auto_trade_logs (created_at) WHERE success = TRUE;
+
+-- ==============================================================
+-- 2.0.0 新市场引擎 (真实锚 + 订单簿撮合 + 系统做市 + 守恒)
+-- ==============================================================
+-- 真实锚价 (隐藏列, 绝不出现在任何前端接口)
+ALTER TABLE stocks ADD COLUMN IF NOT EXISTS anchor_price NUMERIC(12, 4);
+ALTER TABLE stocks ADD COLUMN IF NOT EXISTS mm_base_price NUMERIC(12, 4);
+ALTER TABLE stocks ADD COLUMN IF NOT EXISTS is_frozen BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- 外部行情抓取健康度
+CREATE TABLE IF NOT EXISTS feed_status (
+    id BIGSERIAL PRIMARY KEY,
+    source VARCHAR(16) NOT NULL,
+    success BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_count INT NOT NULL DEFAULT 0,
+    message VARCHAR(200) NOT NULL DEFAULT '',
+    checked_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_feed_status_time ON feed_status (checked_at DESC);
+
+-- 系统做市商账户 (守恒基准: 10 亿现金 + 全部初始股票)
+CREATE TABLE IF NOT EXISTS market_account (
+    id INT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    cash NUMERIC(20, 4) NOT NULL DEFAULT 0,
+    initial_cash NUMERIC(20, 4) NOT NULL DEFAULT 0,
+    initial_stock_value NUMERIC(20, 4) NOT NULL DEFAULT 0,
+    fee_income NUMERIC(20, 4) NOT NULL DEFAULT 0,
+    short_fee_income NUMERIC(20, 4) NOT NULL DEFAULT 0,
+    realized_pnl NUMERIC(20, 4) NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 系统做市持仓 (每股库存)
+CREATE TABLE IF NOT EXISTS market_inventory (
+    stock_code VARCHAR(16) PRIMARY KEY REFERENCES stocks(code) ON DELETE CASCADE,
+    quantity BIGINT NOT NULL DEFAULT 0 CHECK (quantity >= 0),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 订单簿扩展: 区分系统挂单 + 剩余未成交量 + 借券来源
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS remaining_quantity BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS is_system BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS borrow_source VARCHAR(8);
+CREATE INDEX IF NOT EXISTS idx_orders_book ON orders (stock_code, direction, status, price);
+-- 订单幂等硬约束 (防并发双写) + 剩余量非负约束
+CREATE UNIQUE INDEX IF NOT EXISTS uq_orders_client_req ON orders (user_id, client_req_id) WHERE client_req_id IS NOT NULL;
+ALTER TABLE orders DROP CONSTRAINT IF EXISTS chk_orders_remaining_nonneg;
+ALTER TABLE orders ADD CONSTRAINT chk_orders_remaining_nonneg CHECK (remaining_quantity >= 0);
 
 -- 12. 管理审计日志表 (admin_logs)
 CREATE TABLE IF NOT EXISTS admin_logs (
@@ -738,3 +795,17 @@ SELECT
     current_price * 1000
 FROM stocks
 ON CONFLICT DO NOTHING;
+
+-- ==============================================================
+-- 2.0.0 汇率标的 (人民币/美元、人民币/日元), 24h 有真实锚
+-- 价格口径: USD = 1美元兑人民币; JPY = 1日元兑人民币
+-- ==============================================================
+INSERT INTO stocks (code, name, industry, current_price, prev_close, open_price, high_price, low_price, liquidity_depth, total_shares, max_short_shares, unlock_required_users)
+VALUES
+  ('USD', '人民币/美元', '外汇', 7.2000, 7.2000, 7.2000, 7.2000, 7.2000, 1000000, 5000000, 500000, 1),
+  ('JPY', '人民币/日元', '外汇', 23.6000, 23.6000, 23.6000, 23.6000, 23.6000, 1000000, 5000000, 500000, 1)
+ON CONFLICT (code) DO NOTHING;
+
+INSERT INTO market_inventory (stock_code, quantity)
+SELECT code, COALESCE(total_shares, 5000000) FROM stocks WHERE code IN ('USD','JPY')
+ON CONFLICT (stock_code) DO NOTHING;

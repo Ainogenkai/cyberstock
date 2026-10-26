@@ -185,6 +185,9 @@ const ZH_CN = {
     'trade.quantityTooHigh': '数量过大（不能超过 {max}）',
     'trade.limitBuyNotFilled': '限价买入未成交：当前市价 {price} 高于买入限价 {limit}',
     'trade.limitSellNotFilled': '限价卖出未成交：当前市价 {price} 低于卖出限价 {limit}',
+    'trade.orderType': '订单类型',
+    'trade.market': '市价',
+    'trade.limit': '限价',
 
     // ==================== 自动交易页面 ====================
     'auto.title': '自动交易设置',

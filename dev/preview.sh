@@ -20,6 +20,7 @@ PG_PORT="${PREVIEW_PG_PORT:-15432}"
 PG_CONTAINER="cyberstock-preview-pg"
 PG_VOLUME="cyberstock_preview_pgdata"
 PHP_PID_FILE="$RUNTIME/php-server.pid"
+WORKER_PID_FILE="$RUNTIME/php-worker.pid"
 
 # ---------- 便携 PHP 运行时 (优先使用系统 PHP, 缺失时免 root 解包 apt 版) ----------
 PHP_FLAGS=""
@@ -131,12 +132,29 @@ start)
             PHP_ARGS=()
         fi
         # nohup + 后台: 预览服务器独立于终端存活
-        nohup "$PHP_CMD" "${PHP_ARGS[@]}" -S "127.0.0.1:$PORT" -t "$ROOT/src" \
+        nohup "$PHP_CMD" "${PHP_ARGS[@]}" -S "127.0.0.1:$PORT" -t "$ROOT/src" "$ROOT/dev/router.php" \
             > "$RUNTIME/php-server.log" 2>&1 &
         echo $! > "$PHP_PID_FILE"
         sleep 1
         if ! kill -0 "$(cat "$PHP_PID_FILE")" 2>/dev/null; then
             echo "[error] PHP 服务器启动失败, 日志:"; tail -5 "$RUNTIME/php-server.log"; exit 1
+        fi
+    fi
+
+    # ---------- 常驻市场引擎 (worker.php: 3秒 Tick + 10分钟锚价拉取) ----------
+    if [ -f "$WORKER_PID_FILE" ] && kill -0 "$(cat "$WORKER_PID_FILE")" 2>/dev/null; then
+        echo "[ok] 市场引擎已在运行 (PID $(cat "$WORKER_PID_FILE"))"
+    elif [ -f "$ROOT/src/api/worker.php" ]; then
+        export DB_HOST DB_PORT DB_NAME=cyberstock DB_USER=cyberstock_user DB_PASSWORD='CyberStockPass_2026!'
+        # nohup 后台常驻: 负责行情 Tick 推进与每 10 分钟真实锚价拉取 (启动即拉一次)
+        nohup "$PHP_CMD" "${PHP_ARGS[@]}" "$ROOT/src/api/worker.php" \
+            > "$RUNTIME/php-worker.log" 2>&1 &
+        echo $! > "$WORKER_PID_FILE"
+        sleep 1
+        if kill -0 "$(cat "$WORKER_PID_FILE")" 2>/dev/null; then
+            echo "[ok] 市场引擎已启动 (Tick 每 ${MARKET_TICK_SEC:-3} 秒, 锚价每 10 分钟拉取), 日志: $RUNTIME/php-worker.log"
+        else
+            echo "[warn] 市场引擎启动失败, 日志:"; tail -5 "$RUNTIME/php-worker.log"
         fi
     fi
 
@@ -154,6 +172,11 @@ stop)
         rm -f "$PHP_PID_FILE"; echo "[ok] PHP 预览服务器已停止"
     else
         echo "[warn] PHP 预览服务器未在运行"
+    fi
+    if [ -f "$WORKER_PID_FILE" ] && kill "$(cat "$WORKER_PID_FILE")" 2>/dev/null; then
+        rm -f "$WORKER_PID_FILE"; echo "[ok] 市场引擎已停止"
+    else
+        echo "[warn] 市场引擎未在运行"
     fi
     docker rm -f "$PG_CONTAINER" >/dev/null 2>&1 && echo "[ok] PostgreSQL 预览容器已停止 (数据保留)" || true
     ;;

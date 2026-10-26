@@ -1,12 +1,14 @@
 <?php
 /**
- * 赛博多人股市 - 管理员控制台与群主管理接口
+ * 赛博多人股市 2.0 - 管理域 (邀请码 / 玩家资金调控 / 做市概览 / 系统体检面板)
  */
 
-require_once __DIR__ . '/config.php';
-require_once __DIR__ . '/db.php';
-require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/core.php';
 
+// ==============================================================================
+// HTTP 入口: 管理操作 (旧网址 /api/admin.php → api.php 路由至此, 仅管理员)
+// ==============================================================================
+function adminDispatch(): void {
 $admin = requireAdmin();
 $db = DB::getConnection();
 $action = $_GET['action'] ?? '';
@@ -85,6 +87,7 @@ switch ($action) {
                    TO_CHAR(u.created_at, \'YYYY-MM-DD HH24:MI:SS\') AS created_time,
                    COALESCE((SELECT COUNT(*) FROM trades WHERE user_id = u.id), 0) AS trade_count
             FROM users u
+            WHERE u.role <> \'system\'
             ORDER BY u.id ASC
         ');
         jsonResponse(['users' => $stmt->fetchAll()]);
@@ -101,13 +104,17 @@ switch ($action) {
 
         DB::beginTransaction();
         try {
-            $stmtU = $db->prepare('SELECT balance, locked_margin, username FROM users WHERE id = :id FOR UPDATE');
+            $stmtU = $db->prepare('SELECT balance, locked_margin, username, role FROM users WHERE id = :id FOR UPDATE');
             $stmtU->execute(['id' => $userId]);
             $targetUser = $stmtU->fetch();
 
             if (!$targetUser) {
                 DB::rollBack();
                 errorResponse('目标用户不存在');
+            }
+            if (($targetUser['role'] ?? '') === 'system') {
+                DB::rollBack();
+                errorResponse('系统做市账户不允许调整资金');
             }
 
             $curBal = (float)$targetUser['balance'];
@@ -194,7 +201,135 @@ switch ($action) {
         jsonResponse(['logs' => $stmt->fetchAll()]);
         break;
 
+    case 'market_maker':
+        // 2.0 系统做市账户概览 + 钱守恒校验
+        $ma = $db->query('SELECT * FROM market_account WHERE id = 1')->fetch();
+        if (!$ma) {
+            errorResponse('系统做市账户未初始化');
+        }
+
+        // 系统库存概览 (前 20 只持仓最多的标的)
+        $inv = $db->query('
+            SELECT mi.stock_code, s.name, mi.quantity, s.current_price,
+                   (mi.quantity * s.current_price) AS market_value
+            FROM market_inventory mi JOIN stocks s ON s.code = mi.stock_code
+            WHERE mi.quantity > 0
+            ORDER BY market_value DESC LIMIT 20
+        ')->fetchAll();
+        $invTotal = $db->query('
+            SELECT COALESCE(SUM(mi.quantity * s.current_price), 0)
+            FROM market_inventory mi JOIN stocks s ON s.code = mi.stock_code
+        ')->fetchColumn();
+
+        // ===== 守恒校验 (统一走健康体检引擎 health.php, 口径与提交门禁/自动冻结完全一致) =====
+        $healthThat = healthCheck($db);
+        $cashRep = $healthThat['cash'];
+        $shareRep = $healthThat['shares'];
+        $sysCash = $cashRep['sys_cash'];
+        $playerCash = $cashRep['player_cash'];
+        $expected = $cashRep['expected'];
+        $actual = $cashRep['actual'];
+        $diff = round($cashRep['diff'], 2);
+        $injection = (float)($cashRep['injections']['checkin'] ?? 0);
+        $bailout = (float)($cashRep['injections']['bailout'] ?? 0);
+        $initFundSum = (float)($cashRep['injections']['initial_fund'] ?? 0);
+
+        // 股票守恒: 系统库存 + 玩家多头 + 做空借自系统券池存量 == 全部初始股本 (逐标的偏差见 healthCheck)
+        $sysInv = (int)$db->query('SELECT COALESCE(SUM(quantity), 0) FROM market_inventory')->fetchColumn();
+        $playerLongQ = (int)$db->query("SELECT COALESCE(SUM(p.quantity), 0) FROM positions p JOIN users u ON u.id = p.user_id WHERE p.position_type = 'LONG' AND u.role IN ('user','admin')")->fetchColumn();
+        $sysBorrowedQ = (int)$db->query("SELECT COALESCE(SUM(borrowed_system), 0) FROM positions WHERE position_type = 'SHORT'")->fetchColumn();
+        $shortQ = (int)$db->query("SELECT COALESCE(SUM(p.quantity), 0) FROM positions p JOIN users u ON u.id = p.user_id WHERE p.position_type = 'SHORT' AND u.role IN ('user','admin')")->fetchColumn();
+        $totalShares = (int)$db->query('SELECT COALESCE(SUM(total_shares), 0) FROM stocks')->fetchColumn();
+        $sharesDiff = (int)($shareRep['gap'] ?? 0);
+
+        // 行情源健康度 (最近 8 次真实锚拉取记录; worker 常驻每 10 分钟拉取一次)
+        $feedRows = $db->query('
+            SELECT source, success, updated_count, message, checked_at
+            FROM feed_status ORDER BY checked_at DESC LIMIT 8
+        ')->fetchAll();
+        $lastFeed = $db->query('SELECT MAX(checked_at) FROM feed_status')->fetchColumn();
+
+        $healthRow = $db->query('SELECT health_state, health_detail, health_checked_at FROM market_state WHERE id = 1')->fetch() ?: [];
+
+        jsonResponse([
+            'market_maker' => [
+                'cash' => $sysCash,
+                'stock_value' => (float)$invTotal,
+                'total_assets' => round($sysCash + (float)$invTotal, 2),
+                'initial_cash' => (float)$ma['initial_cash'],
+                'initial_stock_value' => (float)$ma['initial_stock_value'],
+                'fee_income' => (float)$ma['fee_income'],
+                'short_fee_income' => (float)$ma['short_fee_income'],
+                'realized_pnl' => (float)$ma['realized_pnl'],
+            ],
+            'inventory' => $inv,
+            'feed' => [
+                'last_checked_at' => $lastFeed,
+                'recent' => $feedRows,
+            ],
+            'health' => [
+                'state' => $healthRow['health_state'] ?? 'OK',
+                'detail' => $healthRow['health_detail'] ?? '',
+                'checked_at' => $healthRow['health_checked_at'] ?? null,
+                'all_ok' => (bool)$healthThat['ok'],
+            ],
+            'conservation' => [
+                'cash_expected' => round($expected, 2),
+                'cash_actual' => round($actual, 2),
+                'cash_diff' => $diff,
+                'balanced' => (bool)$cashRep['ok'],
+                'shares_system' => $sysInv,
+                'shares_player_long' => $playerLongQ,
+                'shares_borrowed_short' => $sysBorrowedQ,
+                'shares_short_total' => $shortQ,
+                'shares_diff' => $sharesDiff,
+                'shares_total' => $totalShares,
+                'breakdown' => [
+                    'system_initial_cash' => round((float)$ma['initial_cash'], 2),
+                    'player_initial_fund' => round($initFundSum, 2),
+                    'checkin_injection' => round($injection, 2),
+                    'bailout_injection' => round($bailout, 2),
+                    'admin_adjust' => round((float)($cashRep['injections']['admin_adjust'] ?? 0), 2),
+                ],
+            ],
+        ]);
+        break;
+
+    case 'health_check':
+        // 立即全身体检 (管理员手动触发; 只读检查 + 独立冻结, 不经提交门禁以免被回滚)
+        $report = healthCheck($db);
+        if (!$report['ok']) {
+            healthFreeze($db, $report, 'ADMIN_MANUAL');
+        } else {
+            $db->exec("UPDATE market_state SET health_checked_at = CURRENT_TIMESTAMP WHERE id = 1");
+        }
+        jsonResponse([
+            'report' => $report,
+            'summary' => healthFormatReport($report),
+        ], $report['ok'] ? '体检通过：钱与股票完全守恒' : '体检发现异常，市场已自动冻结');
+        break;
+
+    case 'health_unfreeze':
+        // 人工确认后解除健康冻结 (需管理员显式操作; 先复检, 未修复则拒绝解冻)
+        $report = healthCheck($db);
+        if (!$report['ok']) {
+            errorResponse('复检仍未通过，无法解冻：' . healthFormatReport($report), 409, ['report' => $report]);
+        }
+        $stmtState = $db->prepare("UPDATE market_state SET is_paused = FALSE, health_state = 'OK', health_detail = '', health_checked_at = CURRENT_TIMESTAMP WHERE id = 1");
+        $stmtState->execute();
+        $db->prepare('
+            INSERT INTO admin_logs (admin_id, action, target_type, target_id, details_json)
+            VALUES (:aid, \'HEALTH_UNFREEZE\', \'MARKET\', \'1\', :dj)
+        ')->execute([
+            'aid' => (int)$admin['id'],
+            'dj' => json_encode(['summary' => healthFormatReport($report)], JSON_UNESCAPED_UNICODE),
+        ]);
+        jsonResponse(['report' => $report], '市场已解冻并恢复交易');
+        break;
+
     default:
         errorResponse('未知的管理操作', 404);
         break;
+}
+
 }

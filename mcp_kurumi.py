@@ -205,31 +205,39 @@ try:
 
     @mcp.tool()
     def buy_stock(stock_code: str, quantity: int) -> str:
-        """【执行买入】以市价买入指定股票。会消耗可用资金，并对股价产生向上的拉升买压。"""
+        """【执行买入】市价买入指定标的，按订单簿逐档成交（买得越多均价越贵，存在滑点）。注意：A 股标的有交易时段（工作日 9:30-11:30 / 13:00-15:00），休市时无法交易；人民币/美元、人民币/日元外汇标的 24 小时可交易。"""
         ensure_login()
         res = http_req("/api/trade.php?action=buy", {"stock_code": stock_code, "quantity": quantity, "client_req_id": new_req_id()})
-        return f"买入执行成功！以现价 ¥{res['executed_price']} 成交 {quantity} 股 {res['stock_name']}，推动股价至 ¥{res['new_market_price']}，当前剩余可用资金: ¥{res['balance']:,.2f}"
+        filled = res.get('quantity', 0) or 0
+        if filled <= 0:
+            return f"买入未成交：{res.get('message', '无对手盘可成交')}"
+        fee_txt = f"，手续费 ¥{res.get('fee', 0)}" if res.get('fee') else ""
+        return f"买入执行成功！以均价 ¥{res.get('executed_price', 0)} 成交 {filled} 股 {res.get('stock_name', stock_code)}{fee_txt}，当前剩余可用资金: ¥{res.get('balance', 0):,.2f}"
 
     @mcp.tool()
     def sell_stock(stock_code: str, quantity: int) -> str:
-        """【执行卖出】以市价卖出已持有的多头股票。到账资金并对股价产生砸盘压力。"""
+        """【执行卖出】市价卖出已持有的标的，按订单簿逐档成交（卖得越多砸得越深，存在滑点）。注意：A 股标的休市时无法交易；外汇标的 24 小时可交易。"""
         ensure_login()
         res = http_req("/api/trade.php?action=sell", {"stock_code": stock_code, "quantity": quantity, "client_req_id": new_req_id()})
-        return f"卖出执行成功！以现价 ¥{res['executed_price']} 成交 {quantity} 股，实现盈亏 ¥{res['realized_pnl']}，打压股价至 ¥{res['new_market_price']}，当前剩余持仓: {res['remaining_quantity']} 股"
+        filled = res.get('quantity', 0) or 0
+        if filled <= 0:
+            return f"卖出未成交：{res.get('message', '无对手盘可成交')}"
+        fee_txt = f"，手续费 ¥{res.get('fee', 0)}" if res.get('fee') else ""
+        return f"卖出执行成功！以均价 ¥{res.get('executed_price', 0)} 成交 {filled} 股，实现盈亏 ¥{res.get('realized_pnl', 0)}{fee_txt}，当前剩余持仓: {res.get('remaining_quantity', 0)} 股"
 
     @mcp.tool()
     def short_open(stock_code: str, quantity: int) -> str:
-        """【融券做空/开空】以当前市价开空某股票。锁定 100% 保证金，对股票产生强大砸盘打压卖压！股价下跌时盈利，上涨时亏损。"""
+        """【融券做空/开空】借券卖出开空（默认借系统券，锁 100% 保证金，股价下跌时盈利、上涨时亏损）。注意：A 股标的休市时无法开空；外汇标的 24 小时可交易。"""
         ensure_login()
         res = http_req("/api/short.php?action=open", {"stock_code": stock_code, "quantity": quantity, "client_req_id": new_req_id()})
-        return f"做空开仓成功！以现价 ¥{res['price']} 借入开空 {quantity} 股 {res['stock_name']}，锁定保证金 ¥{res['locked_margin']:,.2f}，打压股价至最新价。当前空单均价 ¥{res['avg_cost']}"
+        return f"做空开仓成功！以现价 ¥{res.get('price', 0)} 借入开空 {quantity} 股 {res.get('stock_name', stock_code)}，锁定保证金 ¥{res.get('locked_margin', 0):,.2f}，打压股价至最新价。当前空单均价 ¥{res.get('avg_cost', 0)}"
 
     @mcp.tool()
     def short_close(stock_code: str, quantity: int) -> str:
-        """【买券平空/平仓】买回股票平掉空头仓位。释放保证金并结算最终盈亏。买还操作会对股价产生推升买压。"""
+        """【买券平空/平仓】买回标的平掉空头仓位，释放保证金并结算盈亏。注意：A 股标的休市时无法平空；外汇标的 24 小时可交易。"""
         ensure_login()
         res = http_req("/api/short.php?action=close", {"stock_code": stock_code, "quantity": quantity, "client_req_id": new_req_id()})
-        return f"平仓买还成功！以 ¥{res['price']} 购回 {quantity} 股，实现已实现盈亏: ¥{res['realized_pnl']}，返还可用资金: ¥{res['returned_cash']:,.2f}，剩余空单: {res['remaining_short_quantity']} 股"
+        return f"平仓买还成功！以 ¥{res.get('price', 0)} 购回 {quantity} 股，实现已实现盈亏: ¥{res.get('realized_pnl', 0)}，返还可用资金: ¥{res.get('returned_cash', 0):,.2f}，剩余空单: {res.get('remaining_short_quantity', 0)} 股"
 
     @mcp.tool()
     def send_broadcast(title: str, content: str) -> str:
@@ -243,6 +251,30 @@ try:
             "duration_sec": 180
         })
         return f"已向全服跑马灯发布公告: 【{res['title']}】{content}"
+
+    @mcp.tool()
+    def get_my_orders() -> str:
+        """【我的挂单】查询久留美账号当前未成交的限价挂单列表（含订单号、方向、委托价、剩余数量），可用 cancel_order 撤销。"""
+        ensure_login()
+        res = http_req("/api/portfolio.php?action=my_orders")
+        orders = res.get("orders", [])
+        if not orders:
+            return "当前没有未成交挂单。"
+        lines = ["【福贺久留美 未成交挂单】"]
+        for o in orders:
+            lines.append(f"- #{o['id']} {o.get('stock_name', o['stock_code'])}({o['stock_code']}) "
+                         f"{o.get('direction')} {o.get('remaining_quantity')}/{o.get('quantity')}股 "
+                         f"@¥{o.get('price')} [{o.get('status')}]")
+        return "\n".join(lines)
+
+    @mcp.tool()
+    def cancel_order(order_id: int) -> str:
+        """【撤销挂单】撤销久留美账号尚未成交的限价挂单（订单号可通过 get_my_orders 查询）。"""
+        ensure_login()
+        res = http_req("/api/trade.php?action=cancel_order", {"order_id": order_id})
+        return (f"撤单成功：已撤销订单 #{res.get('order_id', order_id)} "
+                f"({res.get('stock_code', '')} {res.get('direction', '')})，"
+                f"未成交 {res.get('cancelled_quantity', 0)} 股已释放")
 
     if __name__ == "__main__":
         import anyio

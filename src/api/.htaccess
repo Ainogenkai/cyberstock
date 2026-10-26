@@ -1,0 +1,5 @@
+# 赛博多人股市 2.0 - 统一入口改写 (旧网址兼容)
+# /api/trade.php、/api/auth.php 等旧入口统一改写至 api.php 分发 (生产 Apache)
+RewriteEngine On
+RewriteCond %{REQUEST_URI} !/api\.php$
+RewriteRule ^([a-zA-Z_]+)\.php$ api.php?__ep=$1 [QSA,L]

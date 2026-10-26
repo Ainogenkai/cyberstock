@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-检查 database/init.sql 语法与表结构完整性
+检查 src/api/init.sql (唯一事实源) 语法与表结构完整性
 """
 import re
 
-with open('database/init.sql', 'r', encoding='utf-8') as f:
+with open('src/api/init.sql', 'r', encoding='utf-8') as f:
     sql = f.read()
 
 # 检查建表语句

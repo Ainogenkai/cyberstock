@@ -22,6 +22,15 @@ MODE="${1:-full}"
 
 command -v zip >/dev/null 2>&1 || { echo "[error] 未检测到 zip 命令, 请安装: sudo apt install zip"; exit 1; }
 
+# 发版门禁: 默认先运行 dev/verify.sh, 全绿才允许出包 (紧急情况可用 SKIP_VERIFY=1 跳过)
+if [ "${SKIP_VERIFY:-0}" != "1" ] && [ -f "$ROOT/dev/verify.sh" ]; then
+    echo "[gate] 运行发版门禁 (语法/静态/验收/压力/守恒终检; SKIP_VERIFY=1 可跳过)..."
+    if ! bash "$ROOT/dev/verify.sh"; then
+        echo "[error] 发版门禁未通过, 拒绝打包"
+        exit 1
+    fi
+fi
+
 mkdir -p "$DIST"
 cd "$ROOT"
 
@@ -29,7 +38,6 @@ cd "$ROOT"
 ITEMS=(
     src
     docker
-    database
     dev
     Dockerfile
     docker-compose.yml
@@ -40,6 +48,8 @@ ITEMS=(
     LICENSE
     DEPLOY_1PANEL.md
     ASTRBOT_KURUMI_SETUP.md
+    CHANGELOG.md
+    AUDIT-2.0.md
 )
 
 ITEM_ARGS=()
