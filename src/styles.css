@@ -4022,3 +4022,108 @@ input[type="number"] {
   from { transform: translateY(-20px); opacity: 0; }
   to { transform: translateY(0); opacity: 1; }
 }
+
+/* ============================================================
+   2.1 NewAPI 额度兑换卡片 & 救助欠款提示
+   ============================================================ */
+.bailout-debt-tip {
+    margin: 0 0 16px 0;
+    padding: 10px 16px;
+    border-radius: 8px;
+    background: rgba(250, 173, 20, 0.10);
+    border: 1px solid rgba(250, 173, 20, 0.35);
+    color: #faad14;
+    font-size: 13px;
+    font-weight: 500;
+}
+.quota-exchange-card {
+    margin: 16px 0;
+    padding: 16px 18px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+}
+.quota-card-head {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+}
+.quota-card-head h3 {
+    margin: 0;
+    font-size: 16px;
+}
+.quota-rate {
+    color: var(--text-secondary);
+    font-size: 12px;
+}
+.quota-unavailable {
+    padding: 8px 0;
+    color: var(--text-secondary);
+    font-size: 13px;
+}
+.quota-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin: 8px 0;
+}
+.quota-label {
+    min-width: 110px;
+    font-size: 13px;
+    color: var(--text-secondary);
+}
+.quota-bind-status {
+    font-size: 13px;
+    font-weight: 600;
+}
+.quota-row input {
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: 13px;
+    width: 170px;
+}
+.quota-preview {
+    font-size: 13px;
+    color: var(--primary-color);
+    font-variant-numeric: tabular-nums;
+    min-width: 200px;
+}
+.quota-min-hint {
+    margin-top: 4px;
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+.quota-history {
+    margin-top: 14px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    padding-top: 10px;
+}
+.quota-history h4 {
+    margin: 0 0 8px 0;
+    font-size: 13px;
+    color: var(--text-secondary);
+}
+.quota-history-list {
+    max-height: 200px;
+    overflow-y: auto;
+    font-size: 12px;
+}
+.quota-history-item {
+    display: flex;
+    gap: 12px;
+    padding: 4px 0;
+    border-bottom: 1px dashed rgba(255, 255, 255, 0.05);
+    color: var(--text-secondary);
+}
+.quota-history-item .qh-time { min-width: 130px; }
+.quota-history-item .qh-main { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.quota-history-empty {
+    color: var(--text-secondary);
+    font-size: 12px;
+}

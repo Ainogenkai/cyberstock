@@ -86,10 +86,12 @@ $inject       = (float)$db->query("SELECT COALESCE(SUM(reward_amount), 0) FROM d
 $bailout      = (float)$db->query("SELECT COALESCE(SUM(bailout_amount), 0) FROM bankruptcy_bailouts")->fetchColumn();
 // 外部注入项: 管理员资金调整 + 账户注销清算 (与健康体检 healthCashReport 口径一致)
 $adminAdj     = (float)$db->query("SELECT COALESCE(SUM(amount), 0) FROM account_ledger WHERE change_type IN ('ADMIN_ADJUST','ACCOUNT_DELETION')")->fetchColumn();
+// 2.1 额度兑换流出项 (负值台账): 与 healthCashReport 口径保持一致
+$quotaOut     = (float)$db->query("SELECT COALESCE(SUM(amount), 0) FROM account_ledger WHERE change_type = 'QUOTA_EXCHANGE'")->fetchColumn();
 
-// 现金守恒目标: playerCash + sysCash = initial_cash + initFund + inject + bailout + adminAdj
+// 现金守恒目标: playerCash + sysCash = initial_cash + initFund + inject + bailout + adminAdj + quotaOut
 // => 反推 initial_cash 使其成立 (把 1.0 遗留差异吸收进初始现金基线)
-$targetInitialCash = round($playerCash + $sysCash - $initFundSum - $inject - $bailout - $adminAdj, 2);
+$targetInitialCash = round($playerCash + $sysCash - $initFundSum - $inject - $bailout - $adminAdj - $quotaOut, 2);
 
 // 股票守恒: 系统库存 + 玩家多头 == 初始总股本
 // 1.0 遗留的持仓差异, 通过调整 market_inventory 使等式成立
@@ -136,7 +138,7 @@ echo "[3/3] 守恒校验 ...\n";
 $ma2 = $db->query('SELECT * FROM market_account WHERE id = 1')->fetch();
 $playerCash2  = (float)$db->query("SELECT COALESCE(SUM(balance + locked_margin), 0) FROM users")->fetchColumn();
 $sysCash2     = (float)$ma2['cash'];
-$expected = (float)$ma2['initial_cash'] + $initFundSum + $inject + $bailout + $adminAdj;
+$expected = (float)$ma2['initial_cash'] + $initFundSum + $inject + $bailout + $adminAdj + $quotaOut;
 $actual   = $playerCash2 + $sysCash2;
 $cashDiff = round($actual - $expected, 2);
 

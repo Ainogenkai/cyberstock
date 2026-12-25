@@ -20,11 +20,12 @@ services:
       timeout: 5s
       retries: 5
 
-  # 2. PHP 应用程序与静态前端容器 (Apache + PHP 8.2 + PDO-pgSQL)
+  # 2. PHP 应用程序与静态前端容器 (Apache + PHP 8.5.14 + PDO-pgSQL)
   app:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    # 2.1 起应用代码烤进镜像, 由 GitHub Actions 自动构建并推送 GHCR。
+    # 部署 = 拉取镜像 + 重启; 如需本地自建: docker build -t <本 image 名> .
+    # 版本锁定: 在 .env 中设置 CYBERSTOCK_TAG=v2.1.0 即可固定在某个发布版本
+    image: ghcr.io/ainogenkai/cyberstock:${CYBERSTOCK_TAG:-latest}
     container_name: cyberstock-app
     restart: unless-stopped
     depends_on:
@@ -47,12 +48,12 @@ services:
       MCP_API_KEY: ${MCP_API_KEY:-}
       # 久留美账号密码 (建库种子与 MCP 登录共用, 改 .env 即生效于新库)
       KURUMI_PASSWORD: ${KURUMI_PASSWORD:-KurumiFX2026!}
+      # NewAPI 额度兑换 (留空则兑换功能自动禁用, 不影响其他功能)
+      NEWAPI_BASE_URL: ${NEWAPI_BASE_URL:-}
+      NEWAPI_EXCHANGE_TOKEN: ${NEWAPI_EXCHANGE_TOKEN:-}
       TZ: Asia/Shanghai
-    volumes:
-      - ./src:/var/www/html
-      # MCP 云端服务脚本 (Streamable HTTP 单端点 /mcp, Dockerfile CMD 启动它，必须挂载进容器)
-      - ./mcp_kurumi.py:/var/www/html/mcp_kurumi.py:ro
-      - ./VERSION:/var/www/html/VERSION:ro
+    # 2.1 起应用代码、MCP 脚本与 VERSION 全部内置镜像, 不再挂载源码。
+    # 服务器上只需保留 docker-compose.yml 与 .env 两个文件。
     ports:
       # 对外仅暴露 Web 端口，由 1Panel / OpenResty 反向代理至此端口
       - "${WEB_PORT:-8080}:80"

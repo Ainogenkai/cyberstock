@@ -94,6 +94,21 @@ define('HEALTH_GATE_ENABLED', (getenv('HEALTH_GATE_ENABLED') ?: '1') !== '0'); /
 define('HEALTH_CASH_TOLERANCE', (float)(getenv('HEALTH_CASH_TOLERANCE') ?: 0.01)); // 现金守恒允许误差 (元)
 define('HEALTH_AUDIT_EVERY_TICKS', (int)(getenv('HEALTH_AUDIT_EVERY_TICKS') ?: 30)); // 周期全身体检间隔 (tick)
 
+// ==============================================================
+// 2.1 NewAPI 额度兑换 & 破产救助约束
+// ==============================================================
+// NewAPI 网关配置 (仅服务器 .env; 未配置时兑换功能自动禁用, 不影响其他功能)
+define('NEWAPI_BASE_URL', rtrim((string)(getenv('NEWAPI_BASE_URL') ?: ''), '/'));      // 如 https://api.example.com
+define('NEWAPI_EXCHANGE_TOKEN', (string)(getenv('NEWAPI_EXCHANGE_TOKEN') ?: ''));     // 具备 user:read + 用户管理权限的访问令牌
+define('QUOTA_CNY_PER_USD', 50000.0);        // 兑换比例: ¥50,000 = $1
+define('QUOTA_POINTS_PER_USD', 500000);      // NewAPI 额度点: 1 USD = 500,000 点
+define('QUOTA_EXCHANGE_MIN_CNY', 50000.0);   // 单笔最低兑换额 (元)
+define('QUOTA_HTTP_TIMEOUT', 10);            // 调用 NewAPI 的超时 (秒)
+// 破产救助约束
+define('BAILOUT_MONTHLY_LIMIT', 1);          // 每自然月可领取次数
+define('BAILOUT_REPAY_TRIGGER', 250000.0);   // 自动扣还触发线: 可用余额 ≥ 该值时
+define('BAILOUT_REPAY_FLOOR', 50000.0);      // 自动扣还后保留的生活底线
+
 /**
  * 成功 JSON 响应
  */
@@ -215,12 +230,15 @@ function healthCashReport(PDO $db): array {
             COALESCE((SELECT SUM(reward_amount) FROM daily_checkins), 0) AS checkin,
             COALESCE((SELECT SUM(bailout_amount) FROM bankruptcy_bailouts), 0) AS bailout,
             COALESCE((SELECT SUM(amount) FROM account_ledger WHERE change_type IN ('ADMIN_ADJUST','ACCOUNT_DELETION')), 0) AS admin_adjust,
+            COALESCE((SELECT SUM(amount) FROM account_ledger WHERE change_type = 'QUOTA_EXCHANGE'), 0) AS quota_out,
             COALESCE((SELECT cash FROM market_account WHERE id = 1), 0) AS sys_cash,
             COALESCE((SELECT initial_cash FROM market_account WHERE id = 1), 0) AS initial_cash
     ")->fetch();
 
+    // quota_out 为负值台账 (兑换扣款, 虚拟资金流出游戏系统 → NewAPI 额度), 直接加进应计侧
     $expected = (float)$row['initial_cash'] + (float)$row['initial_fund']
-              + (float)$row['checkin'] + (float)$row['bailout'] + (float)$row['admin_adjust'];
+              + (float)$row['checkin'] + (float)$row['bailout'] + (float)$row['admin_adjust']
+              + (float)$row['quota_out'];
     $actual   = (float)$row['player_cash'] + (float)$row['sys_cash'];
     $diff     = round($actual - $expected, 4);
 
@@ -237,6 +255,7 @@ function healthCashReport(PDO $db): array {
             'checkin'      => round((float)$row['checkin'], 2),
             'bailout'      => round((float)$row['bailout'], 2),
             'admin_adjust' => round((float)$row['admin_adjust'], 2),
+            'quota_out'    => round((float)$row['quota_out'], 2),
         ],
     ];
 }
@@ -499,7 +518,7 @@ final class TxLock {
 
 class DB {
     /** 当前 schema 版本 (DDL 集合变更时 +1); 库内标记一致即跳过全部 DDL */
-    private const SCHEMA_VERSION = 200;
+    private const SCHEMA_VERSION = 201;
 
     private static ?PDO $instance = null;
 
@@ -757,6 +776,9 @@ class DB {
                 -- 现金守恒外部注入项专用索引 (管理员调整 / 账户注销清算)
                 CREATE INDEX IF NOT EXISTS idx_account_ledger_admin_adjust
                     ON account_ledger (change_type) WHERE change_type IN ('ADMIN_ADJUST', 'ACCOUNT_DELETION');
+                -- 额度兑换流出项索引 (2.1)
+                CREATE INDEX IF NOT EXISTS idx_account_ledger_quota_exchange
+                    ON account_ledger (change_type) WHERE change_type = 'QUOTA_EXCHANGE';
 
                 -- 系统做市商账户 (守恒基准: 10 亿现金 + 全部初始股票)
                 CREATE TABLE IF NOT EXISTS market_account (
@@ -870,6 +892,39 @@ class DB {
 
                 error_log(sprintf('[2.0] 系统做市账户已初始化: 现金 %.2f, 初始股票市值 %.2f', $initCash, $initStockValue));
             }
+
+            // ==========================================================
+            // 2.1 NewAPI 额度兑换 & 破产救助约束
+            // ==========================================================
+            $pdo->exec("
+                -- NewAPI 账号绑定 (个人中心自助绑定; 仅存用户名与数字 ID)
+                ALTER TABLE users ADD COLUMN IF NOT EXISTS newapi_username VARCHAR(50);
+                ALTER TABLE users ADD COLUMN IF NOT EXISTS newapi_user_id INT;
+                -- 破产救助未还欠款 (领取救助时累加, 自动扣还时递减)
+                ALTER TABLE users ADD COLUMN IF NOT EXISTS bailout_debt NUMERIC(18, 4) NOT NULL DEFAULT 0;
+                DO \$\$
+                BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_users_bailout_debt_nonneg') THEN
+                        ALTER TABLE users ADD CONSTRAINT chk_users_bailout_debt_nonneg CHECK (bailout_debt >= 0);
+                    END IF;
+                END \$\$;
+
+                -- 额度兑换流水 (成功记录; client_req_id 幂等去重)
+                CREATE TABLE IF NOT EXISTS quota_exchanges (
+                    id SERIAL PRIMARY KEY,
+                    user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    client_req_id VARCHAR(64) NOT NULL UNIQUE,
+                    amount_cny NUMERIC(18, 4) NOT NULL CHECK (amount_cny > 0),
+                    usd_amount NUMERIC(18, 6) NOT NULL,
+                    quota_points BIGINT NOT NULL CHECK (quota_points > 0),
+                    newapi_user_id INT NOT NULL,
+                    newapi_username VARCHAR(50) NOT NULL DEFAULT '',
+                    status VARCHAR(16) NOT NULL DEFAULT 'SUCCESS' CHECK (status IN ('SUCCESS', 'FAILED')),
+                    error_message TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE INDEX IF NOT EXISTS idx_quota_exchanges_user ON quota_exchanges (user_id, created_at DESC);
+            ");
 
             // 打版本标记: 之后所有连接直接跳过 DDL (避免多进程 Apache 反复执行 DDL 抢锁)
             $pdo->prepare('

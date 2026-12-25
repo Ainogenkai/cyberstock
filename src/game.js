@@ -876,6 +876,106 @@ class CyberStockApp {
         }
     }
 
+    // ==============================================================
+    // 2.1 AI 额度兑换面板 (NewAPI 绑定 / 兑换 / 历史) & 救助欠款展示
+    // ==============================================================
+    renderQuotaPanel(sum) {
+        const debtTip = document.getElementById('bailout-debt-tip');
+        const debt = Number(sum.bailout_debt || 0);
+        if (debtTip) {
+            if (debt > 0.004) {
+                debtTip.style.display = 'block';
+                debtTip.textContent = `💳 破产救助欠款 ¥${debt.toLocaleString('zh-CN', {minimumFractionDigits: 2})} — 可用余额达到 ¥250,000 时系统自动扣还（保留 ¥50,000 生活底线）`;
+            } else {
+                debtTip.style.display = 'none';
+                debtTip.textContent = '';
+            }
+        }
+
+        const card = document.getElementById('quota-exchange-card');
+        if (!card) return;
+        const configured = !!sum.newapi_configured;
+        const unavailEl = document.getElementById('quota-unavailable');
+        const contentEl = document.getElementById('quota-content');
+        if (unavailEl) unavailEl.style.display = configured ? 'none' : 'block';
+        if (contentEl) contentEl.style.display = configured ? 'block' : 'none';
+        if (!configured) return;
+
+        const bound = !!sum.newapi_bound;
+        const statusEl = document.getElementById('newapi-bind-status');
+        const nameInput = document.getElementById('newapi-username-input');
+        const bindBtn = document.getElementById('newapi-bind-btn');
+        const unbindBtn = document.getElementById('newapi-unbind-btn');
+        if (statusEl) {
+            statusEl.textContent = bound ? `✅ 已绑定：${sum.newapi_username || ''}` : '未绑定';
+            statusEl.style.color = bound ? '#52c41a' : 'var(--text-secondary)';
+        }
+        if (nameInput) nameInput.style.display = bound ? 'none' : 'inline-block';
+        if (bindBtn) bindBtn.style.display = bound ? 'none' : 'inline-block';
+        if (unbindBtn) unbindBtn.style.display = bound ? 'inline-block' : 'none';
+
+        const amtInput = document.getElementById('quota-amount-input');
+        const minCny = Number(sum.quota_exchange_min_cny || 50000);
+        if (amtInput) {
+            amtInput.min = String(minCny);
+            amtInput.placeholder = String(minCny);
+        }
+        const exBtn = document.getElementById('quota-exchange-btn');
+        if (exBtn) {
+            exBtn.disabled = !bound;
+            exBtn.style.opacity = bound ? '1' : '0.5';
+            exBtn.title = bound ? '' : '请先绑定 NewAPI 账号';
+        }
+        this.updateQuotaPreview();
+        this.loadQuotaHistory();
+    }
+
+    updateQuotaPreview() {
+        const amtEl = document.getElementById('quota-amount-input');
+        const prevEl = document.getElementById('quota-preview');
+        if (!amtEl || !prevEl) return;
+        const sum = this.portfolioData?.summary || {};
+        const cnyPerUsd = Number(sum.quota_cny_per_usd || 50000);
+        const pointsPerUsd = Number(sum.quota_points_per_usd || 500000);
+        const amount = parseFloat(amtEl.value);
+        if (!isFinite(amount) || amount <= 0) {
+            prevEl.textContent = '--';
+            return;
+        }
+        const usd = amount / cnyPerUsd;
+        const points = Math.round(amount * pointsPerUsd / cnyPerUsd);
+        prevEl.textContent = `= $${usd.toFixed(4)} = ${points.toLocaleString('en-US')} 额度点`;
+    }
+
+    async loadQuotaHistory() {
+        const listEl = document.getElementById('quota-history-list');
+        if (!listEl) return;
+        try {
+            const data = await this.api('/api/portfolio.php?action=quota_history');
+            const rows = data.history || [];
+            if (!rows.length) {
+                listEl.innerHTML = '<div class="quota-history-empty">暂无兑换记录</div>';
+                return;
+            }
+            listEl.innerHTML = rows.map(r => `
+                <div class="quota-history-item">
+                    <span class="qh-time">${this.escape(r.time || '')}</span>
+                    <span class="qh-main">¥${Number(r.amount_cny).toLocaleString('zh-CN', {minimumFractionDigits: 2})} → $${Number(r.usd_amount).toFixed(4)} (${Number(r.quota_points).toLocaleString('en-US')} 点)</span>
+                    <span>→ ${this.escape(r.newapi_username || '')}</span>
+                </div>
+            `).join('');
+        } catch (e) {
+            listEl.innerHTML = '<div class="quota-history-empty">兑换记录加载失败</div>';
+        }
+    }
+
+    genClientReqId() {
+        if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+            return 'quota_' + window.crypto.randomUUID();
+        }
+        return 'quota_' + Date.now() + '_' + Math.random().toString(36).slice(2, 12);
+    }
+
     async fetchPortfolio(silent = false) {
         try {
             const data = await this.api('/api/portfolio.php?action=overview');
@@ -922,11 +1022,16 @@ class CyberStockApp {
             }
 
             if (bailoutBtn) {
-                if (sum.can_claim_bailout) {
+                if (sum.bailout_used_this_month) {
+                    bailoutBtn.disabled = true;
+                    bailoutBtn.style.opacity = '0.5';
+                    bailoutBtn.style.cursor = 'not-allowed';
+                    bailoutBtn.title = '本月救助领取次数已用完，下月可再次申请';
+                } else if (sum.can_claim_bailout) {
                     bailoutBtn.disabled = false;
                     bailoutBtn.style.opacity = '1';
                     bailoutBtn.style.cursor = 'pointer';
-                    bailoutBtn.title = '总资产低于 1 万元，符合破产重组低保条件！';
+                    bailoutBtn.title = '总资产低于 1 万元，符合破产重组低保条件（将记入等额救助欠款）';
                 } else {
                     bailoutBtn.disabled = true;
                     bailoutBtn.style.opacity = '0.5';
@@ -934,6 +1039,8 @@ class CyberStockApp {
                     bailoutBtn.title = '总资产充足 (需低于 1 万元方可申请)';
                 }
             }
+
+            this.renderQuotaPanel(sum);
 
             this.longPositions = data.long_positions || [];
             this.shortPositions = data.short_positions || [];
@@ -1735,7 +1842,7 @@ class CyberStockApp {
         });
 
         document.getElementById('bankruptcy-bailout-btn')?.addEventListener('click', async () => {
-            if (!confirm('确认申请破产重组低保救助金（¥200,000）吗？系统将进行资产审核并在全服广播。')) {
+            if (!confirm('确认申请破产重组救助金（¥200,000）吗？每自然月限领 1 次；领取后记入等额救助欠款，可用余额达到 ¥250,000 时系统自动扣还（保留 ¥50,000 生活底线）。')) {
                 return;
             }
             try {
@@ -1744,6 +1851,67 @@ class CyberStockApp {
                 await this.fetchPortfolio();
             } catch (err) {
                 this.showToast(err.message, 'error');
+            }
+        });
+
+        // 2.1 NewAPI 额度兑换 (绑定 / 解绑 / 兑换)
+        document.getElementById('newapi-bind-btn')?.addEventListener('click', async () => {
+            const name = document.getElementById('newapi-username-input')?.value.trim();
+            if (!name) {
+                this.showToast('请输入 NewAPI 用户名', 'error');
+                return;
+            }
+            try {
+                const res = await this.api('/api/portfolio.php?action=newapi_bind', {
+                    method: 'POST',
+                    body: JSON.stringify({ newapi_username: name })
+                });
+                this.showToast(res.message || '绑定成功', 'success');
+                await this.fetchPortfolio();
+            } catch (err) {
+                this.showToast(err.message, 'error');
+            }
+        });
+
+        document.getElementById('newapi-unbind-btn')?.addEventListener('click', async () => {
+            if (!confirm('确认解除 NewAPI 账号绑定？')) return;
+            try {
+                await this.api('/api/portfolio.php?action=newapi_unbind', { method: 'POST' });
+                this.showToast('已解除 NewAPI 账号绑定', 'success');
+                await this.fetchPortfolio();
+            } catch (err) {
+                this.showToast(err.message, 'error');
+            }
+        });
+
+        document.getElementById('quota-amount-input')?.addEventListener('input', () => this.updateQuotaPreview());
+
+        document.getElementById('quota-exchange-btn')?.addEventListener('click', async () => {
+            const amtEl = document.getElementById('quota-amount-input');
+            const amount = parseFloat(amtEl?.value || '');
+            const minCny = Number(this.portfolioData?.summary?.quota_exchange_min_cny || 50000);
+            if (!isFinite(amount) || amount <= 0) {
+                this.showToast('请输入兑换金额', 'error');
+                return;
+            }
+            if (amount < minCny) {
+                this.showToast(`单笔最低兑换 ¥${minCny.toLocaleString()}`, 'error');
+                return;
+            }
+            if (!confirm(`确认用 ¥${amount.toLocaleString()} 虚拟资金兑换 AI 额度？`)) return;
+            const btn = document.getElementById('quota-exchange-btn');
+            if (btn) btn.disabled = true;
+            try {
+                const res = await this.api('/api/portfolio.php?action=quota_exchange', {
+                    method: 'POST',
+                    body: JSON.stringify({ amount, client_req_id: this.genClientReqId() })
+                });
+                this.showToast(`兑换成功：$${Number(res.usd_amount).toFixed(4)}（${Number(res.quota_points).toLocaleString('en-US')} 额度点）`, 'success');
+                if (amtEl) amtEl.value = '';
+                await this.fetchPortfolio();
+            } catch (err) {
+                this.showToast(err.message, 'error');
+                if (btn) btn.disabled = false;
             }
         });
 

@@ -311,6 +311,19 @@ const ZH_CN = {
     'portfolio.contextMenu.autoTrade': '自动交易',
     'portfolio.contextMenu.viewDetail': '查看详情',
 
+    // ==================== AI 额度兑换 (2.1) ====================
+    'quota.title': 'AI 额度兑换',
+    'quota.rateHint': '¥50,000 虚拟资金 = $1（500,000 额度点）',
+    'quota.unavailable': 'AI 额度兑换服务尚未配置，请联系管理员。',
+    'quota.bindLabel': 'NewAPI 账号',
+    'quota.bindPlaceholder': 'NewAPI 用户名',
+    'quota.bindBtn': '绑定',
+    'quota.unbindBtn': '解绑',
+    'quota.amountLabel': '兑换金额 (¥)',
+    'quota.exchangeBtn': '兑换',
+    'quota.minHint': '单笔最低兑换 ¥50,000；虚拟资金扣除后实时发放到绑定的 NewAPI 账号，发放失败自动退回。',
+    'quota.historyTitle': '兑换记录',
+
     // ==================== 个人主页 ====================
     'profile.regTime': '注册时间: ',
     'profile.statGames': '局数',

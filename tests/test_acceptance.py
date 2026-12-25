@@ -12,9 +12,11 @@
 运行: python3 tests/test_acceptance.py   (预览需已启动: bash dev/preview.sh start)
 """
 import json
+import os
 import random
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -73,7 +75,8 @@ def cash_diff():
          "-(SELECT COALESCE(SUM(initial_fund),0) FROM users)"
          "-(SELECT COALESCE(SUM(reward_amount),0) FROM daily_checkins)"
          "-(SELECT COALESCE(SUM(bailout_amount),0) FROM bankruptcy_bailouts)"
-         "-(SELECT COALESCE(SUM(amount),0) FROM account_ledger WHERE change_type IN ('ADMIN_ADJUST','ACCOUNT_DELETION')))::numeric,4)")
+         "-(SELECT COALESCE(SUM(amount),0) FROM account_ledger WHERE change_type IN ('ADMIN_ADJUST','ACCOUNT_DELETION'))"
+         "-(SELECT COALESCE(SUM(amount),0) FROM account_ledger WHERE change_type = 'QUOTA_EXCHANGE'))::numeric,4)")
     return float(sql(q) or 0)
 
 
@@ -261,6 +264,110 @@ check("暂停时买入被拒", st == 400, f"{st} {r}")
 st, r = api("/api/market.php?action=quotes", None, tb)
 check("暂停时行情仍可查", st == 200, st)
 sql("UPDATE market_state SET is_paused = FALSE WHERE id=1")
+
+print("=== [6] 破产救助约束: 月限 + 欠款 + 自动扣还 ===")
+st, r = api("/api/auth.php?action=login", {"username": ADMIN_USER, "password": ADMIN_PASS})
+tok_admin = r["data"]["token"] if st == 200 else tok_admin
+
+u_b = f"e2e_bail_{sfx}"
+t_b = register(u_b)
+uid_b = int(sql(f"SELECT id FROM users WHERE username='{u_b}'"))
+st, r = api("/api/portfolio.php?action=overview", None, t_b)
+check("概览含 bailout_debt 字段 (初始 0)", st == 200 and float(r["data"]["summary"].get("bailout_debt", -1)) == 0, r)
+
+st, r = api("/api/admin.php?action=user_adjust_fund",
+            {"user_id": uid_b, "amount": -995000, "reason": "E2E 造破产"}, tok_admin)
+check("管理员扣减至破产线以下", st == 200, r)
+
+st, r = api("/api/portfolio.php?action=bailout", {}, t_b)
+check("首次救助成功并记等额欠款 20 万", st == 200 and abs(float(r["data"].get("bailout_debt", 0)) - 200000) < 0.01, r)
+dbt = float(sql(f"SELECT bailout_debt FROM users WHERE id={uid_b}") or 0)
+check("DB bailout_debt = 200000", abs(dbt - 200000) < 0.01, dbt)
+conservation("救助发放后")
+
+st, r = api("/api/portfolio.php?action=bailout", {}, t_b)
+check("同月第二次救助被拒 (月限 1 次)", st == 400 and ("上限" in (r.get("message") or "") or "已领" in (r.get("message") or "")), r)
+st, r = api("/api/portfolio.php?action=overview", None, t_b)
+summ_b = r["data"]["summary"]
+check("概览标记本月已领 / 不可再领",
+      bool(summ_b.get("bailout_used_this_month")) is True and summ_b.get("can_claim_bailout") is False, summ_b)
+
+st, r = api("/api/admin.php?action=user_adjust_fund",
+            {"user_id": uid_b, "amount": 50000, "reason": "E2E 触发自动扣还"}, tok_admin)
+check("余额调至 25.5 万 (高于触发线)", st == 200, r)
+repaid = False
+dbt = -1.0
+for _ in range(20):
+    time.sleep(1)
+    dbt = float(sql(f"SELECT bailout_debt FROM users WHERE id={uid_b}") or 0)
+    if abs(dbt) < 0.01:
+        repaid = True
+        break
+check("worker 自动扣还: 欠款归零", repaid, dbt)
+bal = float(sql(f"SELECT balance FROM users WHERE id={uid_b}") or 0)
+check("扣还 20 万后余额 = 55000", abs(bal - 55000) < 0.01, bal)
+rl = sql(f"SELECT COALESCE(SUM(amount),0) FROM account_ledger WHERE user_id={uid_b} AND change_type='BAILOUT_REPAY'")
+check("BAILOUT_REPAY 台账金额 = -200000", abs(float(rl or 0) + 200000) < 0.01, rl)
+conservation("自动扣还后")
+
+print("=== [7] NewAPI 额度兑换 (mock 网关) ===")
+st, r = api("/api/portfolio.php?action=overview", None, t_b)
+summ = r["data"]["summary"] if st == 200 else {}
+if not summ.get("newapi_configured"):
+    print("  - 未配置 NEWAPI_* 环境变量, 跳过兑换联调 (dev/verify.sh 会自动启动 mock 网关)")
+else:
+    st, r = api("/api/portfolio.php?action=newapi_bind", {"newapi_username": "nobody_zzz_xyz"}, t_b)
+    check("绑定不存在用户被拒 (404)", st == 404, r)
+    st, r = api("/api/portfolio.php?action=newapi_bind", {"newapi_username": "mock_alice"}, t_b)
+    check("绑定 mock_alice 成功", st == 200 and r["data"].get("newapi_bound") is True, r)
+    st, r = api("/api/portfolio.php?action=quota_exchange", {"amount": 49999, "client_req_id": f"qlow{sfx}"}, t_b)
+    check("低于门槛 ¥50,000 被拒", st == 400, r)
+    st, r = api("/api/portfolio.php?action=quota_exchange", {"amount": 60000, "client_req_id": f"qnof{sfx}"}, t_b)
+    check("余额不足被拒", st == 400, r)
+
+    cid = f"qok{sfx}"
+    st, r = api("/api/portfolio.php?action=quota_exchange", {"amount": 50000, "client_req_id": cid}, t_b)
+    check("兑换 ¥50,000 → $1 (500,000 点)", st == 200 and int(r["data"].get("quota_points", 0)) == 500000, r)
+    bal_after = float(sql(f"SELECT balance FROM users WHERE id={uid_b}") or 0)
+    check("兑换后余额 = 5000", abs(bal_after - 5000) < 0.01, bal_after)
+
+    st2, r2 = api("/api/portfolio.php?action=quota_exchange", {"amount": 50000, "client_req_id": cid}, t_b)
+    check("同 client_req_id 幂等 (不重复扣款)", st2 == 200 and r2["data"].get("idempotent") is True, r2)
+    bal_dup = float(sql(f"SELECT balance FROM users WHERE id={uid_b}") or 0)
+    check("幂等后余额仍为 5000", abs(bal_dup - 5000) < 0.01, bal_dup)
+    qn = int(sql(f"SELECT COUNT(*) FROM quota_exchanges WHERE user_id={uid_b}") or 0)
+    check("兑换流水仅 1 条", qn == 1, qn)
+    conservation("额度兑换后")
+
+    st, r = api("/api/admin.php?action=user_adjust_fund",
+                {"user_id": uid_b, "amount": 100000, "reason": "E2E 兑换回滚测试"}, tok_admin)
+    st, r = api("/api/portfolio.php?action=newapi_bind", {"newapi_username": "mock_fail"}, t_b)
+    check("改绑 mock_fail 成功", st == 200, r)
+    bal_before_fail = float(sql(f"SELECT balance FROM users WHERE id={uid_b}") or 0)
+    st, r = api("/api/portfolio.php?action=quota_exchange", {"amount": 50000, "client_req_id": f"qf{sfx}"}, t_b)
+    check("网关发放失败 → 兑换取消 (502)", st == 502, r)
+    bal_fail = float(sql(f"SELECT balance FROM users WHERE id={uid_b}") or 0)
+    check("失败后余额不变 (虚拟资金未扣 / 已退回)", abs(bal_fail - bal_before_fail) < 0.01, bal_fail)
+    qcount = int(sql(f"SELECT COUNT(*) FROM account_ledger WHERE user_id={uid_b} AND change_type='QUOTA_EXCHANGE'") or 0)
+    check("失败未留下兑换台账 (仍 1 条)", qcount == 1, qcount)
+    conservation("兑换失败回滚后")
+
+    st, r = api("/api/portfolio.php?action=quota_history", None, t_b)
+    check("兑换历史返回 1 条成功记录", st == 200 and len(r["data"].get("history", [])) == 1, r)
+
+    mock_base = os.environ.get("NEWAPI_BASE_URL", "")
+    if mock_base:
+        try:
+            with urllib.request.urlopen(mock_base.rstrip("/") + "/__state", timeout=5) as resp:
+                stt = json.loads(resp.read())
+            check("mock 网关实际收到 500000 点发放 (1001)", stt.get("granted", {}).get("1001") == 500000, stt)
+        except Exception as e:
+            check("mock 网关状态查询", False, str(e))
+
+    st, r = api("/api/portfolio.php?action=newapi_unbind", {}, t_b)
+    check("解绑成功", st == 200 and r["data"].get("newapi_bound") is False, r)
+    st, r = api("/api/portfolio.php?action=quota_exchange", {"amount": 50000, "client_req_id": f"qu{sfx}"}, t_b)
+    check("解绑后兑换被拒 (需先绑定)", st == 400, r)
 
 print(f"\n{'='*54}\n通过: {ok}  失败: {fail}")
 sys.exit(1 if fail else 0)

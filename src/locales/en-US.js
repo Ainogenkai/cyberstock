@@ -311,6 +311,19 @@ const EN_US = {
     'portfolio.contextMenu.autoTrade': 'Auto Trade',
     'portfolio.contextMenu.viewDetail': 'View Detail',
 
+    // ==================== AI Quota Exchange (2.1) ====================
+    'quota.title': 'AI Quota Exchange',
+    'quota.rateHint': '¥50,000 virtual funds = $1 (500,000 quota points)',
+    'quota.unavailable': 'AI quota exchange service is not configured. Contact the administrator.',
+    'quota.bindLabel': 'NewAPI Account',
+    'quota.bindPlaceholder': 'NewAPI username',
+    'quota.bindBtn': 'Bind',
+    'quota.unbindBtn': 'Unbind',
+    'quota.amountLabel': 'Amount (¥)',
+    'quota.exchangeBtn': 'Exchange',
+    'quota.minHint': 'Minimum ¥50,000 per exchange. Quota is granted to the bound NewAPI account immediately; virtual funds are refunded if the grant fails.',
+    'quota.historyTitle': 'Exchange History',
+
     // ==================== Profile Page ====================
     'profile.regTime': 'Registered: ',
     'profile.statGames': 'Games',

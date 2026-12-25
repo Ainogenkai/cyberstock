@@ -327,8 +327,13 @@ switch ($action) {
               + COALESCE((SELECT SUM(bailout_amount) FROM bankruptcy_bailouts WHERE user_id = :uid), 0)");
             $stmtGift->execute(['uid' => $user['id']]);
             $userGift = (float)$stmtGift->fetchColumn();
+            // NewAPI 额度兑换流出: 兑换时已把虚拟资金换成了外部额度, 其 QUOTA_EXCHANGE 台账随用户级联删除,
+            // 因此注销清算额必须同步冲销该用户历次兑换额 (负值), 避免"已换走的钱"被重复计入应计侧。
+            $stmtQuota = $db->prepare("SELECT COALESCE(SUM(amount), 0) FROM account_ledger WHERE user_id = :uid AND change_type = 'QUOTA_EXCHANGE'");
+            $stmtQuota->execute(['uid' => $user['id']]);
+            $userQuota = (float)$stmtQuota->fetchColumn();
             $cashOut = round((float)$snap['b'] + (float)$snap['lm'], 2);
-            $writeoff = round((float)$snap['f'] + $userAdj + $userGift - $cashOut, 2);
+            $writeoff = round((float)$snap['f'] + $userAdj + $userGift + $userQuota - $cashOut, 2);
 
             $sysId = (int)$db->query("SELECT id FROM users WHERE role = 'system' ORDER BY id LIMIT 1")->fetchColumn();
             if ($sysId > 0) {
@@ -338,8 +343,8 @@ switch ($action) {
                 ")->execute([
                     'sid' => $sysId,
                     'amt' => $writeoff,
-                    'desc' => sprintf('账户注销资金清算: %s 带离现金 ¥%s (初始资金 ¥%s, 管理员调整 ¥%s, 签到/救助注入 ¥%s)',
-                        $user['username'], number_format($cashOut, 2), number_format((float)$snap['f'], 2), number_format($userAdj, 2), number_format($userGift, 2)),
+                    'desc' => sprintf('账户注销资金清算: %s 带离现金 ¥%s (初始资金 ¥%s, 管理员调整 ¥%s, 签到/救助注入 ¥%s, 额度兑换流出 ¥%s)',
+                        $user['username'], number_format($cashOut, 2), number_format((float)$snap['f'], 2), number_format($userAdj, 2), number_format($userGift, 2), number_format($userQuota, 2)),
                 ]);
             }
 
@@ -401,6 +406,98 @@ switch ($action) {
 // ==============================================================================
 // HTTP 入口: 资产组合 (旧网址 /api/portfolio.php → api.php 路由至此)
 // ==============================================================================
+// ==============================================================================
+// 2.1 NewAPI 网关客户端 (仅服务端调用; 令牌来自环境变量, 不落日志不外泄)
+// ==============================================================================
+function newapiParseResponse(string $raw, int $http): array {
+    $json = json_decode($raw, true);
+    if (!is_array($json)) {
+        error_log('[newapi] invalid response: HTTP ' . $http);
+        return ['ok' => false, 'http' => $http, 'json' => null, 'error' => '网关响应异常'];
+    }
+    $ok = ($http >= 200 && $http < 300) && (($json['success'] ?? false) === true);
+    return [
+        'ok'    => $ok,
+        'http'  => $http,
+        'json'  => $json,
+        'error' => $ok ? '' : (string)($json['message'] ?? ('HTTP ' . $http)),
+    ];
+}
+
+function newapiRequest(string $method, string $path, ?array $body = null): array {
+    if (NEWAPI_BASE_URL === '' || NEWAPI_EXCHANGE_TOKEN === '') {
+        return ['ok' => false, 'http' => 0, 'json' => null, 'error' => '未配置'];
+    }
+    $upper = strtoupper($method);
+    $payload = ($upper === 'POST') ? json_encode($body ?? [], JSON_UNESCAPED_UNICODE) : null;
+
+    // 无 curl 扩展的便携运行环境 (如本地预览) 降级为 PHP streams; 生产镜像走 curl
+    if (!function_exists('curl_init')) {
+        if (!ini_get('allow_url_fopen')) {
+            return ['ok' => false, 'http' => 0, 'json' => null, 'error' => 'HTTP 客户端不可用'];
+        }
+        $headerLines = [
+            'Authorization: Bearer ' . NEWAPI_EXCHANGE_TOKEN,
+            'Accept: application/json',
+        ];
+        if ($payload !== null) {
+            $headerLines[] = 'Content-Type: application/json';
+        }
+        $httpOpts = [
+            'method'        => $upper,
+            'timeout'       => QUOTA_HTTP_TIMEOUT,
+            'ignore_errors' => true,
+            'header'        => implode("\r\n", $headerLines) . "\r\n",
+        ];
+        if ($payload !== null) {
+            $httpOpts['content'] = $payload;
+        }
+        $ctx = stream_context_create(['http' => $httpOpts]);
+        $raw = @file_get_contents(NEWAPI_BASE_URL . $path, false, $ctx);
+        $http = 0;
+        if (isset($http_response_header[0]) && preg_match('/\s(\d{3})/', $http_response_header[0], $m)) {
+            $http = (int)$m[1];
+        }
+        if ($raw === false) {
+            error_log('[newapi] stream request failed');
+            return ['ok' => false, 'http' => 0, 'json' => null, 'error' => '网关连接失败'];
+        }
+        return newapiParseResponse($raw, $http);
+    }
+
+    $ch = curl_init(NEWAPI_BASE_URL . $path);
+    $headers = [
+        'Authorization: Bearer ' . NEWAPI_EXCHANGE_TOKEN,
+        'Accept: application/json',
+    ];
+    $opts = [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 5,
+        CURLOPT_TIMEOUT        => QUOTA_HTTP_TIMEOUT,
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_SSL_VERIFYHOST => 2,
+        CURLOPT_HTTPHEADER     => $headers,
+    ];
+    if ($upper === 'POST') {
+        $headers[] = 'Content-Type: application/json';
+        $opts[CURLOPT_HTTPHEADER] = $headers;
+        $opts[CURLOPT_POST] = true;
+        $opts[CURLOPT_POSTFIELDS] = $payload;
+    }
+    curl_setopt_array($ch, $opts);
+    $raw = curl_exec($ch);
+    $errno = curl_errno($ch);
+    $http = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $err = curl_error($ch);
+    curl_close($ch);
+
+    if ($raw === false || $errno !== 0) {
+        error_log('[newapi] request failed: ' . $err);
+        return ['ok' => false, 'http' => $http, 'json' => null, 'error' => '网关连接失败'];
+    }
+    return newapiParseResponse($raw, $http);
+}
+
 function portfolioDispatch(): void {
 $user = requireAuth();
 $db = DB::getConnection();
@@ -409,13 +506,23 @@ $action = $_GET['action'] ?? 'overview';
 switch ($action) {
     case 'overview':
         // 1. 获取用户账户最新资金
-        $stmtU = $db->prepare('SELECT id, balance, locked_margin, initial_fund FROM users WHERE id = :id');
+        $stmtU = $db->prepare('SELECT id, balance, locked_margin, initial_fund, newapi_username, newapi_user_id, bailout_debt FROM users WHERE id = :id');
         $stmtU->execute(['id' => $user['id']]);
         $uRow = $stmtU->fetch();
 
         $balance = (float)$uRow['balance'];
         $lockedMargin = (float)$uRow['locked_margin'];
         $initialFund = (float)$uRow['initial_fund'];
+        $bailoutDebt = (float)($uRow['bailout_debt'] ?? 0);
+
+        // 本月破产救助领取次数 (自然月边界按北京时间)
+        $stmtBailMonth = $db->prepare("
+            SELECT COUNT(*) FROM bankruptcy_bailouts
+            WHERE user_id = :uid
+              AND created_at AT TIME ZONE 'Asia/Shanghai' >= date_trunc('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')
+        ");
+        $stmtBailMonth->execute(['uid' => $user['id']]);
+        $bailoutCountMonth = (int)$stmtBailMonth->fetchColumn();
 
         // 2. 获取多头持仓及现价市值
         $stmtLong = $db->prepare('
@@ -577,9 +684,20 @@ switch ($action) {
                 'initial_fund' => $initialFund,
                 'daily_reward' => DAILY_CHECKIN_REWARD,
                 'has_checked_in_today' => (bool)($db->query("SELECT 1 FROM daily_checkins WHERE user_id = " . (int)$user['id'] . " AND checkin_date = CURRENT_DATE")->fetchColumn()),
-                'can_claim_bailout' => ($totalAssets < BANKRUPTCY_THRESHOLD),
+                'can_claim_bailout' => ($totalAssets < BANKRUPTCY_THRESHOLD) && ($bailoutCountMonth < BAILOUT_MONTHLY_LIMIT),
+                'bailout_low_assets' => ($totalAssets < BANKRUPTCY_THRESHOLD),
+                'bailout_used_this_month' => (bool)($bailoutCountMonth >= BAILOUT_MONTHLY_LIMIT),
+                'bailout_monthly_limit' => BAILOUT_MONTHLY_LIMIT,
+                'bailout_debt' => round($bailoutDebt, 2),
                 'bankruptcy_threshold' => BANKRUPTCY_THRESHOLD,
-                'bailout_amount' => BANKRUPTCY_BAILOUT_AMOUNT
+                'bailout_amount' => BANKRUPTCY_BAILOUT_AMOUNT,
+                // NewAPI 额度兑换
+                'newapi_configured' => (NEWAPI_BASE_URL !== '' && NEWAPI_EXCHANGE_TOKEN !== ''),
+                'newapi_username' => $uRow['newapi_username'] ?? null,
+                'newapi_bound' => !empty($uRow['newapi_user_id']),
+                'quota_cny_per_usd' => QUOTA_CNY_PER_USD,
+                'quota_points_per_usd' => QUOTA_POINTS_PER_USD,
+                'quota_exchange_min_cny' => QUOTA_EXCHANGE_MIN_CNY
             ],
             'long_positions' => $longPositions,
             'short_positions' => $shortPositions,
@@ -733,16 +851,30 @@ switch ($action) {
 
             $realTotalAssets = round($curBal + $curLock + $longVal + $shortPnl, 2);
 
+            // 自然月限领 (按北京时间): 当月已达上限则拒绝
+            $stmtMonth = $db->prepare("
+                SELECT COUNT(*) FROM bankruptcy_bailouts
+                WHERE user_id = :uid
+                  AND created_at AT TIME ZONE 'Asia/Shanghai' >= date_trunc('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')
+            ");
+            $stmtMonth->execute(['uid' => $user['id']]);
+            if ((int)$stmtMonth->fetchColumn() >= BAILOUT_MONTHLY_LIMIT) {
+                DB::rollBack();
+                errorResponse(sprintf('本月破产救助领取次数已达上限（每自然月 %d 次），请下月再申请', BAILOUT_MONTHLY_LIMIT), 400,
+                    ['bailout_used_this_month' => true]);
+            }
+
             if ($realTotalAssets >= BANKRUPTCY_THRESHOLD) {
                 DB::rollBack();
                 errorResponse(sprintf('当前总资产为 ¥%s，未跌破破产阈值 ¥%s，暂不可申请破产救济！',
                     number_format($realTotalAssets, 2), number_format(BANKRUPTCY_THRESHOLD, 2)), 400);
             }
 
-            // 发放破产救济金
+            // 发放破产救济金 + 记一笔等额救助欠款 (余额 ≥ 触发线时由市场引擎自动扣还, 保留生活底线)
             $newBal = round($curBal + BANKRUPTCY_BAILOUT_AMOUNT, 4);
-            $stmtUp = $db->prepare('UPDATE users SET balance = :b, updated_at = CURRENT_TIMESTAMP WHERE id = :id');
-            $stmtUp->execute(['b' => $newBal, 'id' => $user['id']]);
+            $stmtUp = $db->prepare('UPDATE users SET balance = :b, bailout_debt = bailout_debt + :d, updated_at = CURRENT_TIMESTAMP WHERE id = :id');
+            $stmtUp->execute(['b' => $newBal, 'd' => BANKRUPTCY_BAILOUT_AMOUNT, 'id' => $user['id']]);
+            $newDebt = round((float)$db->query('SELECT bailout_debt FROM users WHERE id = ' . (int)$user['id'])->fetchColumn(), 2);
 
             // 写入救济记录
             $stmtIns = $db->prepare('INSERT INTO bankruptcy_bailouts (user_id, bailout_amount, total_assets_before) VALUES (:uid, :amt, :before)');
@@ -776,11 +908,203 @@ switch ($action) {
             jsonResponse([
                 'bailout_amount' => BANKRUPTCY_BAILOUT_AMOUNT,
                 'balance' => $newBal,
+                'bailout_debt' => $newDebt,
                 'total_assets' => round($realTotalAssets + BANKRUPTCY_BAILOUT_AMOUNT, 2)
-            ], sprintf('破产重组救济金申请成功！已发放 ¥%s 元到您的可用现金账户。胜败乃兵家常事，祝您东山再起！', number_format(BANKRUPTCY_BAILOUT_AMOUNT, 2)));
+            ], sprintf('破产重组救济金申请成功！已发放 ¥%s 元到您的可用现金账户（记为救助欠款，余额达到 ¥%s 时将自动扣还至 ¥%s）。每自然月限领 %d 次。',
+                number_format(BANKRUPTCY_BAILOUT_AMOUNT, 2), number_format(BAILOUT_REPAY_TRIGGER, 0), number_format(BAILOUT_REPAY_FLOOR, 0), BAILOUT_MONTHLY_LIMIT));
         } catch (Exception $e) {
             DB::rollBack();
             errorResponse('破产救助申请失败，请稍后重试或联系管理员', 500);
+        }
+        break;
+
+    case 'newapi_bind':
+        // 绑定 NewAPI 账号: 调网关检索接口验证用户名存在 (精确匹配), 通过后保存用户名与数字 ID
+        $input = getJsonInput();
+        $newapiName = trim((string)($input['newapi_username'] ?? ''));
+        if ($newapiName === '' || mb_strlen($newapiName) > 50 || preg_match('/[\x00-\x1F\x7F]/', $newapiName)) {
+            errorResponse('请输入有效的 NewAPI 用户名', 400);
+        }
+        if (NEWAPI_BASE_URL === '' || NEWAPI_EXCHANGE_TOKEN === '') {
+            errorResponse('额度兑换服务尚未配置，暂不可绑定', 503);
+        }
+        $res = newapiRequest('GET', '/api/user/search?keyword=' . rawurlencode($newapiName));
+        if (!$res['ok']) {
+            errorResponse('NewAPI 服务暂时不可用，请稍后重试', 502);
+        }
+        $items = $res['json']['data']['items'] ?? [];
+        $match = null;
+        foreach ($items as $it) {
+            // 检索接口为模糊匹配, 必须按 username 精确比对, 防止误绑定他人账号
+            if (isset($it['username']) && (string)$it['username'] === $newapiName) {
+                $match = $it;
+                break;
+            }
+        }
+        if (!$match || empty($match['id'])) {
+            errorResponse('未找到该 NewAPI 用户，请确认用户名正确', 404);
+        }
+        $db->prepare('UPDATE users SET newapi_username = :n, newapi_user_id = :i, updated_at = CURRENT_TIMESTAMP WHERE id = :id')
+           ->execute(['n' => $newapiName, 'i' => (int)$match['id'], 'id' => $user['id']]);
+        jsonResponse([
+            'newapi_username' => $newapiName,
+            'newapi_bound'    => true,
+        ], 'NewAPI 账号绑定成功');
+        break;
+
+    case 'newapi_unbind':
+        $db->prepare('UPDATE users SET newapi_username = NULL, newapi_user_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = :id')
+           ->execute(['id' => $user['id']]);
+        jsonResponse(['newapi_username' => null, 'newapi_bound' => false], '已解除 NewAPI 账号绑定');
+        break;
+
+    case 'quota_history':
+        $stmtH = $db->prepare("
+            SELECT id, client_req_id, amount_cny, usd_amount, quota_points, newapi_username, status,
+                   TO_CHAR(created_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS') AS log_time
+            FROM quota_exchanges
+            WHERE user_id = :uid
+            ORDER BY created_at DESC
+            LIMIT 30
+        ");
+        $stmtH->execute(['uid' => $user['id']]);
+        $rows = $stmtH->fetchAll();
+        jsonResponse([
+            'history' => array_map(function ($r) {
+                return [
+                    'id'             => (int)$r['id'],
+                    'amount_cny'     => (float)$r['amount_cny'],
+                    'usd_amount'     => (float)$r['usd_amount'],
+                    'quota_points'   => (int)$r['quota_points'],
+                    'newapi_username'=> $r['newapi_username'],
+                    'status'         => $r['status'],
+                    'time'           => $r['log_time'],
+                ];
+            }, $rows),
+        ]);
+        break;
+
+    case 'quota_exchange':
+        // 虚拟资金兑换 NewAPI 额度: 扣款与发放同一事务; 发放失败则整体回滚 (虚拟资金一分不扣)
+        $input = getJsonInput();
+        $amount = $input['amount'] ?? null;
+        $clientReqId = trim((string)($input['client_req_id'] ?? ''));
+        if ($clientReqId === '' || strlen($clientReqId) > 64) {
+            errorResponse('缺少请求标识 (client_req_id)', 400);
+        }
+        if (!is_numeric($amount) || !is_finite((float)$amount)) {
+            errorResponse('请输入有效的兑换金额', 400);
+        }
+        $amount = round((float)$amount, 2);
+        if ($amount < QUOTA_EXCHANGE_MIN_CNY) {
+            errorResponse(sprintf('单笔最低兑换 ¥%s 虚拟资金', number_format(QUOTA_EXCHANGE_MIN_CNY, 0)), 400);
+        }
+        if ($amount > 1000000000) {
+            errorResponse('兑换金额超出允许范围', 400);
+        }
+        $usdAmount = round($amount / QUOTA_CNY_PER_USD, 6);
+        $quotaPoints = (int)round($amount * QUOTA_POINTS_PER_USD / QUOTA_CNY_PER_USD);
+        if ($quotaPoints <= 0) {
+            errorResponse('兑换金额无效', 400);
+        }
+
+        DB::beginTransaction();
+        try {
+            TxLock::global($db);
+
+            // 幂等: 同一 client_req_id 已成功处理过 → 直接返回原结果, 不重复扣款
+            $stmtDup = $db->prepare('SELECT * FROM quota_exchanges WHERE user_id = :uid AND client_req_id = :cid');
+            $stmtDup->execute(['uid' => $user['id'], 'cid' => $clientReqId]);
+            $dup = $stmtDup->fetch();
+            if ($dup) {
+                DB::rollBack();
+                jsonResponse([
+                    'amount_cny'   => (float)$dup['amount_cny'],
+                    'usd_amount'   => (float)$dup['usd_amount'],
+                    'quota_points' => (int)$dup['quota_points'],
+                    'idempotent'   => true,
+                ], '该兑换请求已处理完成');
+            }
+
+            $stmtU = $db->prepare('SELECT id, balance, locked_margin, newapi_username, newapi_user_id FROM users WHERE id = :id FOR UPDATE');
+            $stmtU->execute(['id' => $user['id']]);
+            $uRow = $stmtU->fetch();
+            if (empty($uRow['newapi_user_id'])) {
+                DB::rollBack();
+                errorResponse('请先在个人中心绑定 NewAPI 账号', 400);
+            }
+            if (NEWAPI_BASE_URL === '' || NEWAPI_EXCHANGE_TOKEN === '') {
+                DB::rollBack();
+                errorResponse('额度兑换服务尚未配置，暂不可兑换', 503);
+            }
+            $curBal = (float)$uRow['balance'];
+            if ($curBal + 0.0001 < $amount) {
+                DB::rollBack();
+                errorResponse(sprintf('可用余额不足（当前 ¥%s，需 ¥%s）', number_format($curBal, 2), number_format($amount, 2)), 400);
+            }
+
+            $newBal = round($curBal - $amount, 4);
+            $db->prepare('UPDATE users SET balance = :b, updated_at = CURRENT_TIMESTAMP WHERE id = :id')
+               ->execute(['b' => $newBal, 'id' => $user['id']]);
+
+            // 台账: QUOTA_EXCHANGE 为负值 (虚拟资金流出游戏系统), 计入现金守恒公式应计侧减项
+            $db->prepare('
+                INSERT INTO account_ledger (user_id, change_type, amount, balance_after, locked_margin_after, ref_type, ref_id, description)
+                VALUES (:uid, \'QUOTA_EXCHANGE\', :amt, :bal, :lm, \'NEWAPI\', :rid, :desc)
+            ')->execute([
+                'uid'  => $user['id'],
+                'amt'  => -$amount,
+                'bal'  => $newBal,
+                'lm'   => (float)$uRow['locked_margin'],
+                'rid'  => $clientReqId,
+                'desc' => sprintf('NewAPI 额度兑换: ¥%s → $%s (%d 额度点), 收款账号 %s',
+                    number_format($amount, 2), number_format($usdAmount, 4), $quotaPoints, (string)$uRow['newapi_username']),
+            ]);
+
+            $stmtIns = $db->prepare('
+                INSERT INTO quota_exchanges (user_id, client_req_id, amount_cny, usd_amount, quota_points, newapi_user_id, newapi_username, status)
+                VALUES (:uid, :cid, :amt, :usd, :qp, :nid, :nname, \'SUCCESS\')
+                RETURNING id
+            ');
+            $stmtIns->execute([
+                'uid'   => $user['id'],
+                'cid'   => $clientReqId,
+                'amt'   => $amount,
+                'usd'   => $usdAmount,
+                'qp'    => $quotaPoints,
+                'nid'   => (int)$uRow['newapi_user_id'],
+                'nname' => (string)$uRow['newapi_username'],
+            ]);
+            $exchangeId = (int)$stmtIns->fetchColumn();
+
+            // 调 NewAPI 发放额度 (在事务内; 失败则回滚, 虚拟资金不动)
+            // 新版本契约: {"id":X,"action":"add_quota","mode":"add"|"subtract"|"override","value":N}
+            $res = newapiRequest('POST', '/api/user/manage', [
+                'action' => 'add_quota',
+                'id'     => (int)$uRow['newapi_user_id'],
+                'mode'   => 'add',
+                'value'  => $quotaPoints,
+            ]);
+            if (!$res['ok']) {
+                DB::rollBack();
+                error_log(sprintf('[newapi] 兑换发放失败 user=%d amount=%.2f points=%d err=%s', $user['id'], $amount, $quotaPoints, $res['error']));
+                errorResponse('额度发放失败，兑换已取消（虚拟资金未扣除）', 502);
+            }
+
+            DB::commit();
+            jsonResponse([
+                'id'           => $exchangeId,
+                'amount_cny'   => $amount,
+                'usd_amount'   => $usdAmount,
+                'quota_points' => $quotaPoints,
+                'balance'      => $newBal,
+                'idempotent'   => false,
+            ], sprintf('兑换成功！¥%s 已兑换为 $%s（%d 额度点），额度已发放到 NewAPI 账号 %s',
+                number_format($amount, 2), number_format($usdAmount, 4), $quotaPoints, (string)$uRow['newapi_username']));
+        } catch (Throwable $e) {
+            DB::rollBack();
+            error_log('Quota exchange error: ' . $e->getMessage());
+            errorResponse('兑换失败，请稍后重试', 500);
         }
         break;
 

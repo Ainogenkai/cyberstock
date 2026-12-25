@@ -736,6 +736,50 @@ switch ($action) {
 /**
  * 推进市场单个 Tick (服务端统一驱动)
  */
+/**
+ * 2.1 破产救助自动扣还
+ * 可用余额 ≥ BAILOUT_REPAY_TRIGGER 的欠款用户, 自动扣款至保留 BAILOUT_REPAY_FLOOR 生活底线, 欠款归零即止。
+ * 扣款转入系统做市账户 (玩家→系统内部转移, 不改变全服现金守恒总量), 并记 BAILOUT_REPAY 流水备查。
+ */
+function processBailoutRepayments(PDO $db): void {
+    $stmt = $db->prepare('
+        SELECT id, balance, locked_margin, bailout_debt
+        FROM users
+        WHERE bailout_debt > 0 AND balance >= :trig
+        FOR UPDATE
+    ');
+    $stmt->execute(['trig' => BAILOUT_REPAY_TRIGGER]);
+    $rows = $stmt->fetchAll();
+    if (!$rows) {
+        return;
+    }
+    $upU = $db->prepare('UPDATE users SET balance = :b, bailout_debt = bailout_debt - :r, updated_at = CURRENT_TIMESTAMP WHERE id = :id');
+    $upSys = $db->prepare('UPDATE market_account SET cash = cash + :r, updated_at = CURRENT_TIMESTAMP WHERE id = 1');
+    $insL = $db->prepare('
+        INSERT INTO account_ledger (user_id, change_type, amount, balance_after, locked_margin_after, ref_type, description)
+        VALUES (:uid, \'BAILOUT_REPAY\', :amt, :bal, :lm, \'SYSTEM\', :desc)
+    ');
+    foreach ($rows as $r) {
+        $debt = (float)$r['bailout_debt'];
+        $bal = (float)$r['balance'];
+        $repay = round(min($debt, $bal - BAILOUT_REPAY_FLOOR), 4);
+        if ($repay <= 0) {
+            continue;
+        }
+        $newBal = round($bal - $repay, 4);
+        $upU->execute(['b' => $newBal, 'r' => $repay, 'id' => $r['id']]);
+        $upSys->execute(['r' => $repay]);
+        $insL->execute([
+            'uid'  => (int)$r['id'],
+            'amt'  => -$repay,
+            'bal'  => $newBal,
+            'lm'   => (float)$r['locked_margin'],
+            'desc' => sprintf('破产救助自动扣还: 扣还 ¥%s (可用余额达到 ¥%s 触发, 保留生活底线 ¥%s)',
+                number_format($repay, 2), number_format(BAILOUT_REPAY_TRIGGER, 0), number_format(BAILOUT_REPAY_FLOOR, 0)),
+        ]);
+    }
+}
+
 function advanceMarketTick(PDO $db, bool $force = false): array {
     // 锁定市场状态
     $stmtState = $db->prepare('SELECT * FROM market_state WHERE id = 1 FOR UPDATE');
@@ -865,6 +909,9 @@ function advanceMarketTick(PDO $db, bool $force = false): array {
 
     // 6. 触发自动交易策略引擎
     evaluateAutoStrategies($db);
+
+    // 6.5 破产救助自动扣还 (可用余额达到触发线 → 扣至生活底线归还系统账户)
+    processBailoutRepayments($db);
 
     // 7. 低频清理 (每 ~100 tick ≈ 5 分钟一次): orders 冗余 + candles 保留 2 天, 防表膨胀
     if ($newTick % 100 === 0) {

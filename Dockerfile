@@ -1,6 +1,7 @@
-# PHP 8.5.12: 修复 CVE-2026-109618 / CVE-2026-109619 (php2shell) 的修复版本 (2026-10-22 发布)
+# PHP 8.5.14: 2026-12-17 安全版本, 修复 Apache 模块 CVE-2026-151113 / CVE-2026-150630
+# (含 8.5.12 对 CVE-2026-109618 / CVE-2026-109619 php2shell 的修复与 8.5.13 的缺陷修复)
 # 锁死补丁号: 精确版本可复现, 避免 latest 漂移引入未验证变更
-FROM php:8.5.12-apache
+FROM php:8.5.14-apache
 
 # 安装 PostgreSQL 驱动、系统基础依赖、Python 3 及 pip
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -26,6 +27,11 @@ COPY docker/php.ini /usr/local/etc/php/php.ini
 # 入口脚本 (拉起撮合守护进程 + FastMCP Streamable HTTP 服务 + Apache)
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
+
+# 2.1 起应用代码与版本横幅直接烤进镜像: 服务器无需再挂载 ./src, 部署 = 拉镜像 + 重启
+COPY src/ /var/www/html/
+COPY mcp_kurumi.py /var/www/html/mcp_kurumi.py
+COPY VERSION /var/www/html/VERSION
 
 # 启用 Apache 必要模块 (含代理模块，将 /mcp 反代到内部 FastMCP 服务)
 RUN a2enmod rewrite headers proxy proxy_http

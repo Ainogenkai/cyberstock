@@ -60,7 +60,8 @@ def cash_diff():
          "-(SELECT COALESCE(SUM(initial_fund),0) FROM users)"
          "-(SELECT COALESCE(SUM(reward_amount),0) FROM daily_checkins)"
          "-(SELECT COALESCE(SUM(bailout_amount),0) FROM bankruptcy_bailouts)"
-         "-(SELECT COALESCE(SUM(amount),0) FROM account_ledger WHERE change_type IN ('ADMIN_ADJUST','ACCOUNT_DELETION')))::numeric,4)")
+         "-(SELECT COALESCE(SUM(amount),0) FROM account_ledger WHERE change_type IN ('ADMIN_ADJUST','ACCOUNT_DELETION'))"
+         "-(SELECT COALESCE(SUM(amount),0) FROM account_ledger WHERE change_type = 'QUOTA_EXCHANGE'))::numeric,4)")
     return float(sql(q) or 0)
 
 

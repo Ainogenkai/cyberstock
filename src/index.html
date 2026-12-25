@@ -473,8 +473,39 @@
                             🆘 破产救助申请 (¥200,000)
                         </button>
                         <span id="faucet-status-tip" style="font-size:13px; color:#aaa; margin-left:auto;">
-                            💡 签到每日一次；当总资产低于 1 万元时可申请破产低保重返股市。
+                            💡 签到每日一次；总资产低于 1 万元可申请破产救助（每自然月限 1 次，须偿还）。
                         </span>
+                    </div>
+                    <div id="bailout-debt-tip" class="bailout-debt-tip" style="display:none;"></div>
+                    <!-- AI 额度兑换 (2.1) -->
+                    <div id="quota-exchange-card" class="quota-exchange-card">
+                        <div class="quota-card-head">
+                            <h3 data-i18n="quota.title">AI 额度兑换</h3>
+                            <span class="quota-rate" data-i18n="quota.rateHint">¥50,000 虚拟资金 = $1（500,000 额度点）</span>
+                        </div>
+                        <div id="quota-unavailable" class="quota-unavailable" style="display:none;" data-i18n="quota.unavailable">
+                            AI 额度兑换服务尚未配置，请联系管理员。
+                        </div>
+                        <div id="quota-content">
+                            <div class="quota-row">
+                                <span class="quota-label" data-i18n="quota.bindLabel">NewAPI 账号</span>
+                                <span id="newapi-bind-status" class="quota-bind-status">--</span>
+                                <input id="newapi-username-input" type="text" maxlength="50" placeholder="NewAPI 用户名" data-i18n-placeholder="quota.bindPlaceholder" />
+                                <button id="newapi-bind-btn" class="btn-primary btn-small" data-i18n="quota.bindBtn">绑定</button>
+                                <button id="newapi-unbind-btn" class="btn-secondary btn-small" style="display:none;" data-i18n="quota.unbindBtn">解绑</button>
+                            </div>
+                            <div class="quota-row">
+                                <span class="quota-label" data-i18n="quota.amountLabel">兑换金额 (¥)</span>
+                                <input id="quota-amount-input" type="number" min="50000" step="10000" placeholder="50000" />
+                                <span id="quota-preview" class="quota-preview">--</span>
+                                <button id="quota-exchange-btn" class="btn-primary btn-small" data-i18n="quota.exchangeBtn">兑换</button>
+                            </div>
+                            <div class="quota-min-hint" data-i18n="quota.minHint">单笔最低兑换 ¥50,000；虚拟资金扣除后实时发放到绑定的 NewAPI 账号，发放失败自动退回。</div>
+                            <div class="quota-history">
+                                <h4 data-i18n="quota.historyTitle">兑换记录</h4>
+                                <div id="quota-history-list" class="quota-history-list"></div>
+                            </div>
+                        </div>
                     </div>
                     <div class="portfolio-holdings">
                         <h3 data-i18n="portfolio.holdingsTitle">持仓明细</h3>

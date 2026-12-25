@@ -155,7 +155,7 @@ EXECUTABLE_WHITELIST = {
     'dev/preview.sh', 'dev/pack.sh', 'dev/fix-server-perms.sh', 'dev/verify.sh',
     'docker/entrypoint.sh', 'mcp_kurumi.py',
 }
-SKIP_DIRS = {'dev/.runtime', 'dist', '.git'}
+SKIP_DIRS = {'dev/.runtime', 'dist', '.git', 'newapi'}
 bad_perms = []
 for dirpath, dirnames, filenames in os.walk('.'):
     rel_dir = os.path.relpath(dirpath)

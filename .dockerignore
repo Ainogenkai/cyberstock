@@ -1,0 +1,12 @@
+# Git 数据与本地 artifacts (不进镜像构建上下文)
+.git
+.gitignore
+dist
+dev/.runtime
+newapi
+tests
+*.md
+.env
+.env.*
+*.log
+**/__pycache__
