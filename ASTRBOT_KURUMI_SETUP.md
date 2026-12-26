@@ -2,7 +2,7 @@
 
 本文档说明如何将操盘手 AI「福贺久留美（Fukuga Kurumi）」通过 MCP 云端协议（Streamable HTTP）接入 AstrBot（QQ / 微信机器人），与玩家在赛博多人股市中进行资金博弈。
 
-适用版本：v2.0.0 及以上（v2.1.0 起应用镜像由 GitHub Actions 预构建）。
+适用版本：v2.0.0 及以上（v2.1.0 起应用镜像由 GitHub Actions 预构建，v2.1.1 起为 amd64 + arm64 双架构）。
 
 ---
 

@@ -4127,3 +4127,675 @@ input[type="number"] {
     color: var(--text-secondary);
     font-size: 12px;
 }
+
+/* ==============================================================================
+   2.1.1 赛博霓虹主题 (纯暗色 / NEO-NEON TERMINAL)
+   在保留原有 DOM 结构与全部交互逻辑的前提下, 覆盖配色、字体、面板、按钮与移动端细节
+   ============================================================================== */
+:root {
+    color-scheme: dark;
+    --bg-primary: #04060c;
+    --bg-secondary: rgba(9, 15, 27, .86);
+    --bg-tertiary: #0b1220;
+    --text-primary: #dce9f5;
+    --text-secondary: #6b7f96;
+    --text-muted: #4a5a70;
+    --border-color: rgba(82, 242, 255, .16);
+    --line-strong: rgba(82, 242, 255, .42);
+    --primary-color: #52f2ff;
+    --up-color: #ff4060;
+    --down-color: #22e39a;
+    --danger-color: #ff4060;
+    --success-color: #22e39a;
+    --warning-color: #d4ff3f;
+    --lime: #d4ff3f;
+    --magenta: #ff3ea5;
+    --neon-panel: #08101c;
+    --neon-panel-2: #0b1424;
+    --font-display: 'Chakra Petch', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace;
+    --font-body: 'Noto Sans SC', -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+
+body {
+    font-family: var(--font-body);
+    background-color: #04060c;
+    background-image:
+        radial-gradient(ellipse 70% 45% at 12% -5%, rgba(82, 242, 255, .13), transparent 60%),
+        radial-gradient(ellipse 60% 40% at 100% 0%, rgba(255, 62, 165, .09), transparent 60%),
+        radial-gradient(ellipse 50% 50% at 50% 110%, rgba(212, 255, 63, .05), transparent 60%);
+    background-attachment: fixed;
+    color: var(--text-primary);
+}
+body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    background-image:
+        linear-gradient(rgba(82, 242, 255, .045) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(82, 242, 255, .045) 1px, transparent 1px);
+    background-size: 42px 42px;
+    -webkit-mask-image: radial-gradient(ellipse at 50% 20%, #000 0%, transparent 78%);
+    mask-image: radial-gradient(ellipse at 50% 20%, #000 0%, transparent 78%);
+}
+body::after {
+    content: '';
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 9990;
+    background: repeating-linear-gradient(0deg, rgba(0, 0, 0, .16) 0 1px, transparent 1px 3px);
+    opacity: .22;
+    mix-blend-mode: multiply;
+}
+#app {
+    background: transparent;
+    position: relative;
+    z-index: 1;
+}
+body.light-theme, body.festival-theme {
+    --bg-primary: #04060c;
+    --bg-secondary: rgba(9, 15, 27, .86);
+    --bg-tertiary: #0b1220;
+    --text-primary: #dce9f5;
+    --text-secondary: #6b7f96;
+    --border-color: rgba(82, 242, 255, .16);
+}
+
+/* 滚动条 */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: rgba(0, 0, 0, .2); }
+::-webkit-scrollbar-thumb { background: rgba(82, 242, 255, .25); border-radius: 0; }
+::-webkit-scrollbar-thumb:hover { background: rgba(82, 242, 255, .45); }
+* { scrollbar-color: rgba(82, 242, 255, .25) transparent; scrollbar-width: thin; }
+
+/* ── 登录/注册 ── */
+#auth-screen {
+    background: transparent;
+}
+.auth-container {
+    background: linear-gradient(160deg, rgba(16, 28, 46, .92), rgba(7, 11, 20, .96) 55%, rgba(9, 15, 27, .96));
+    border: 1px solid var(--line-strong);
+    border-radius: 0;
+    clip-path: polygon(0 0, calc(100% - 20px) 0, 100% 20px, 100% 100%, 20px 100%, 0 calc(100% - 20px));
+    box-shadow: 0 0 0 1px rgba(82, 242, 255, .08), 0 30px 80px -30px rgba(0, 0, 0, .9), inset 0 0 60px rgba(82, 242, 255, .05);
+    backdrop-filter: blur(14px);
+}
+.auth-container::before { background: radial-gradient(circle, rgba(82, 242, 255, .12) 0%, transparent 65%); }
+.auth-container h1 { font-family: var(--font-display); letter-spacing: .08em; }
+.auth-container h1 .logo-icon { display: none; }
+.auth-container h1::before {
+    content: '◆';
+    display: inline-grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    margin-right: 10px;
+    border: 1px solid var(--primary-color);
+    color: var(--primary-color);
+    font-size: 15px;
+    vertical-align: middle;
+    clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
+    background: rgba(82, 242, 255, .08);
+    box-shadow: inset 0 0 14px rgba(82, 242, 255, .3);
+}
+.auth-container h1 .logo-text {
+    background: none;
+    -webkit-text-fill-color: initial;
+    color: #fff;
+    text-shadow: 0 0 18px rgba(82, 242, 255, .45);
+}
+.subtitle { font-family: var(--font-mono); font-size: 11px; letter-spacing: .18em; color: var(--text-secondary); }
+.auth-tabs { border: 1px solid var(--border-color); border-radius: 0; background: rgba(0, 0, 0, .3); gap: 0; }
+.tab-btn { border-radius: 0; font-family: var(--font-display); letter-spacing: .14em; font-size: 12px; color: var(--text-secondary); }
+.tab-btn.active { background: rgba(82, 242, 255, .12); color: var(--primary-color); box-shadow: inset 0 -2px 0 var(--primary-color); }
+.auth-form input, .form-group input, .form-row input, .form-row select, .form-row textarea, .tfield input,
+.setting-item select, .reset-kline-search-wrap input, .input-wrap input, .modal-content input, .modal-content select, .modal-content textarea {
+    background: rgba(0, 0, 0, .38) !important;
+    border: 1px solid var(--border-color) !important;
+    border-radius: 0 !important;
+    color: var(--text-primary) !important;
+    font-family: var(--font-mono) !important;
+    box-shadow: none;
+}
+.auth-form input:focus, .form-group input:focus, .form-row input:focus, .form-row select:focus, .setting-item select:focus, .modal-content input:focus, .modal-content select:focus {
+    outline: none !important;
+    border-color: var(--primary-color) !important;
+    box-shadow: 0 0 0 1px rgba(82, 242, 255, .25), inset 0 0 12px rgba(82, 242, 255, .06) !important;
+}
+.auth-form input::placeholder, .form-row input::placeholder { color: var(--text-secondary); }
+.form-row label, .form-group label { font-family: var(--font-mono); font-size: 10px; letter-spacing: .1em; color: var(--text-secondary); }
+
+/* ── 顶部栏 ── */
+.main-header {
+    background: linear-gradient(90deg, rgba(82, 242, 255, .08), rgba(9, 15, 27, .94) 32%, rgba(9, 15, 27, .94) 68%, rgba(255, 62, 165, .07));
+    border: 1px solid var(--border-color);
+    border-bottom: 1px solid var(--line-strong);
+    border-radius: 0;
+    clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+    padding: 9px 18px;
+    margin: 14px 18px 0;
+    top: 10px;
+    backdrop-filter: blur(12px);
+}
+.logo {
+    font-family: var(--font-display);
+    letter-spacing: .12em;
+    font-size: 17px;
+    gap: 10px;
+    position: relative;
+}
+.logo::before {
+    content: '◆';
+    display: inline-grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border: 1px solid var(--primary-color);
+    color: var(--primary-color);
+    font-size: 13px;
+    clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
+    background: rgba(82, 242, 255, .08);
+    box-shadow: inset 0 0 12px rgba(82, 242, 255, .3);
+    flex-shrink: 0;
+}
+.logo-icon { display: none; }
+.logo-text {
+    background: none;
+    -webkit-text-fill-color: initial;
+    color: #fff;
+    text-shadow: 0 0 14px rgba(82, 242, 255, .4);
+    font-weight: 700;
+}
+.logo-sub {
+    font-family: var(--font-mono);
+    font-size: 8px;
+    letter-spacing: .18em;
+    color: var(--primary-color);
+    opacity: .8;
+    border: 1px solid var(--border-color);
+    padding: 2px 6px;
+    margin-left: 4px;
+    white-space: nowrap;
+}
+.main-nav { gap: 4px; flex-wrap: wrap; }
+.nav-btn {
+    font-family: var(--font-display);
+    font-size: 12px;
+    letter-spacing: .12em;
+    padding: 8px 14px;
+    border: 1px solid transparent;
+    border-radius: 0;
+    clip-path: polygon(7px 0, 100% 0, 100% calc(100% - 7px), calc(100% - 7px) 100%, 0 100%, 0 7px);
+    color: var(--text-secondary);
+}
+.nav-btn:hover { color: var(--primary-color); background: rgba(82, 242, 255, .06); }
+.nav-btn.active {
+    color: var(--primary-color);
+    background: rgba(82, 242, 255, .1);
+    border-color: var(--line-strong);
+    box-shadow: inset 0 0 14px rgba(82, 242, 255, .15);
+    text-shadow: 0 0 10px rgba(82, 242, 255, .55);
+}
+.icon-btn {
+    background: rgba(82, 242, 255, .05);
+    border: 1px solid var(--border-color);
+    border-radius: 0;
+    clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px);
+    color: var(--text-primary);
+    font-size: 15px;
+}
+.icon-btn:hover { background: rgba(82, 242, 255, .14); border-color: var(--line-strong); color: var(--primary-color); }
+
+.event-banner {
+    background: linear-gradient(90deg, rgba(82, 242, 255, .08), rgba(9, 15, 27, .86) 30%, rgba(9, 15, 27, .86) 70%, rgba(255, 62, 165, .06));
+    border-top: 1px solid var(--border-color);
+    border-bottom: 1px solid var(--border-color);
+    margin: 10px 18px 0;
+    padding: 6px 14px;
+    border-radius: 0;
+}
+.event-badge {
+    background: rgba(212, 255, 63, .1);
+    color: var(--lime);
+    border: 1px solid rgba(212, 255, 63, .45);
+    border-radius: 0;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing: .1em;
+}
+.event-ticker { font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); }
+
+/* ── 页面与通用面板 ── */
+.page { padding: 14px 18px 28px; }
+.page > div { max-width: 1480px; margin-left: auto; margin-right: auto; }
+.market-sidebar, .market-main, .trade-panel, .trade-holdings, .auto-trade-panel,
+.portfolio-holdings, .portfolio-records, .summary-card, .profile-header,
+.modal-content, .achievements-section, .quota-exchange-card, .faucet-actions-bar {
+    background: var(--bg-secondary) !important;
+    border: 1px solid var(--border-color) !important;
+    border-radius: 0 !important;
+    backdrop-filter: blur(10px);
+    position: relative;
+}
+.market-sidebar, .market-main, .trade-panel, .auto-trade-panel, .portfolio-holdings,
+.portfolio-records, .summary-card, .modal-content, .achievements-section, .quota-exchange-card {
+    clip-path: polygon(0 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 0);
+}
+.market-main::before, .market-sidebar::before, .trade-panel::before, .auto-trade-panel::before,
+.portfolio-holdings::before, .portfolio-records::before, .quota-exchange-card::before, .modal-content::before {
+    content: '';
+    position: absolute;
+    top: -1px;
+    left: 14px;
+    width: 34px;
+    height: 2px;
+    background: var(--primary-color);
+    box-shadow: 0 0 10px var(--primary-color);
+    z-index: 2;
+}
+.market-container { max-width: 1480px; margin: 0 auto; gap: 12px; min-height: calc(100vh - 170px); }
+.market-sidebar { width: 272px; min-width: 240px; max-width: 320px; max-height: calc(100vh - 170px); }
+.market-main { max-height: calc(100vh - 170px); padding: 16px 18px; }
+.search-box { padding: 10px 10px 8px; border-bottom: 1px solid var(--border-color); }
+.search-box input {
+    background: rgba(0, 0, 0, .38);
+    border: 1px solid var(--border-color);
+    border-radius: 0;
+    padding: 9px 10px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-primary);
+}
+.search-box input:focus { outline: none; border-color: var(--primary-color); box-shadow: inset 0 0 10px rgba(82, 242, 255, .06); }
+.market-sidebar-actions { padding: 8px 10px 2px; gap: 6px; }
+.btn-watchlist {
+    background: rgba(82, 242, 255, .05);
+    border: 1px solid var(--border-color);
+    border-radius: 0;
+    color: var(--primary-color);
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: .06em;
+}
+.btn-watchlist:hover, .btn-watchlist.active { background: rgba(82, 242, 255, .14); border-color: var(--line-strong); color: var(--primary-color); }
+.stock-list-header {
+    background: rgba(82, 242, 255, .05);
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border-color);
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--text-secondary);
+}
+.stock-list-header .sortable:hover, .stock-list-header .sortable.sorted { color: var(--primary-color); }
+.stock-item {
+    padding: 10px 12px;
+    border-bottom: 1px solid rgba(82, 242, 255, .07);
+    border-left: 2px solid transparent;
+}
+.stock-item:hover { background: rgba(82, 242, 255, .05); }
+.stock-item.active {
+    background: linear-gradient(90deg, rgba(82, 242, 255, .14), transparent);
+    border-left-color: var(--primary-color);
+}
+.stock-item-info .name { font-size: 12px; color: #e9f4ff; }
+.stock-item-info .code { font-family: var(--font-mono); font-size: 9px; color: var(--text-secondary); }
+.stock-item-price, .stock-item-change, .stock-item-volume { font-family: var(--font-mono); font-size: 12px; }
+
+/* 详情头部 */
+.detail-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px 22px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border-color);
+}
+.stock-info h2, #detail-name { font-family: var(--font-display); font-size: 24px; letter-spacing: .03em; color: #fff; }
+#detail-code {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--primary-color);
+    border: 1px solid var(--line-strong);
+    padding: 2px 7px;
+    margin-left: 6px;
+}
+.stock-price { display: flex; align-items: baseline; gap: 10px; }
+#detail-price {
+    font-family: var(--font-mono);
+    font-size: 32px;
+    font-weight: 700;
+    letter-spacing: -.02em;
+}
+#detail-price.up { text-shadow: 0 0 22px rgba(255, 64, 96, .35); }
+#detail-price.down { text-shadow: 0 0 22px rgba(34, 227, 154, .3); }
+#detail-change { font-family: var(--font-mono); font-size: 12px; }
+.limit-price-info { font-family: var(--font-mono); font-size: 10px; color: var(--text-secondary); display: flex; gap: 12px; }
+.market-time-info { margin-left: auto; font-family: var(--font-mono); font-size: 10px; color: var(--text-secondary); display: flex; gap: 8px; align-items: center; }
+.market-sentiment-strip {
+    background: rgba(82, 242, 255, .035) !important;
+    border: 1px solid var(--border-color) !important;
+    border-radius: 0 !important;
+    font-family: var(--font-mono);
+    font-size: 10px !important;
+    color: var(--text-secondary);
+}
+#detail-held-shares { color: var(--primary-color) !important; }
+#detail-avail-shares { color: var(--lime) !important; }
+#detail-avail-short { color: #f3b56a !important; }
+#detail-total-shares, #detail-lockup-ratio, #detail-max-short { color: var(--text-primary); }
+
+.detail-chart {
+    background: rgba(0, 0, 0, .32);
+    border: 1px solid var(--border-color);
+    border-radius: 0;
+    margin-bottom: 14px;
+}
+.chart-toolbar {
+    background: rgba(82, 242, 255, .04);
+    border-bottom: 1px solid var(--border-color);
+    font-family: var(--font-mono);
+}
+.chart-btn {
+    background: rgba(82, 242, 255, .05);
+    border: 1px solid var(--border-color);
+    border-radius: 0;
+    color: var(--primary-color);
+}
+.chart-btn:hover { background: var(--primary-color); color: #021016; border-color: var(--primary-color); box-shadow: 0 0 14px rgba(82, 242, 255, .35); }
+.chart-hint { font-size: 10px; color: var(--text-secondary); font-family: var(--font-mono); }
+.volume-chart-container { border-top: 1px solid var(--border-color); }
+
+.detail-quote { gap: 18px; margin-bottom: 14px; }
+.quote-col { border: 1px solid var(--border-color); background: rgba(0, 0, 0, .22); padding: 4px 12px; }
+.quote-item { border-bottom: 1px dashed rgba(82, 242, 255, .1); padding: 7px 0; font-family: var(--font-mono); font-size: 11px; }
+.quote-item:last-child { border-bottom: 0; }
+.quote-item span:first-child { color: var(--text-secondary); font-size: 10px; }
+.quote-item .price { font-weight: 600; }
+.detail-actions { gap: 10px; }
+.detail-actions button, .btn-primary, .btn-danger, .btn-warning, .btn-large {
+    font-family: var(--font-display) !important;
+    letter-spacing: .12em;
+    border-radius: 0 !important;
+    clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
+    text-transform: uppercase;
+    font-size: 13px !important;
+    transition: all .2s;
+}
+.btn-buy, .btn-primary {
+    background: rgba(82, 242, 255, .1) !important;
+    border: 1px solid var(--primary-color) !important;
+    color: var(--primary-color) !important;
+    box-shadow: none !important;
+}
+.btn-buy:hover, .btn-primary:hover {
+    background: var(--primary-color) !important;
+    color: #021016 !important;
+    box-shadow: 0 0 22px rgba(82, 242, 255, .35) !important;
+    transform: none !important;
+}
+.btn-sell {
+    background: rgba(34, 227, 154, .1) !important;
+    border: 1px solid var(--down-color) !important;
+    color: var(--down-color) !important;
+}
+.btn-sell:hover { background: var(--down-color) !important; color: #04160f !important; box-shadow: 0 0 22px rgba(34, 227, 154, .3) !important; }
+.btn-secondary {
+    background: rgba(82, 242, 255, .05) !important;
+    border: 1px solid var(--border-color) !important;
+    color: var(--text-primary) !important;
+    border-radius: 0 !important;
+    clip-path: polygon(7px 0, 100% 0, 100% calc(100% - 7px), calc(100% - 7px) 100%, 0 100%, 0 7px);
+    font-family: var(--font-display);
+    letter-spacing: .08em;
+}
+.btn-secondary:hover { background: rgba(82, 242, 255, .14) !important; border-color: var(--line-strong) !important; color: var(--primary-color) !important; }
+.btn-danger { background: rgba(255, 64, 96, .12) !important; border: 1px solid rgba(255, 64, 96, .5) !important; color: var(--up-color) !important; }
+.btn-danger:hover { background: rgba(255, 64, 96, .25) !important; }
+.btn-warning { background: rgba(212, 255, 63, .1) !important; border: 1px solid rgba(212, 255, 63, .45) !important; color: var(--lime) !important; }
+
+/* ── 交易页 ── */
+.trade-container { max-width: 1280px; margin: 0 auto; gap: 14px; }
+.trade-panel { padding: 18px 20px; }
+.trade-tabs { gap: 6px; margin-bottom: 18px; }
+.trade-tab {
+    background: rgba(82, 242, 255, .04);
+    border: 1px solid var(--border-color);
+    border-radius: 0;
+    color: var(--text-secondary);
+    font-family: var(--font-display);
+    font-size: 12px;
+    letter-spacing: .1em;
+    padding: 11px 10px;
+}
+.trade-tab:hover { color: var(--primary-color); border-color: var(--line-strong); }
+.trade-tab.active[data-trade="buy"] { background: rgba(255, 64, 96, .14); color: var(--up-color); border-color: rgba(255, 64, 96, .5); box-shadow: inset 0 0 16px rgba(255, 64, 96, .12); }
+.trade-tab.active[data-trade="sell"] { background: rgba(34, 227, 154, .12); color: var(--down-color); border-color: rgba(34, 227, 154, .45); }
+.trade-tab.active[data-trade="short-open"] { background: rgba(255, 62, 165, .12) !important; color: var(--magenta) !important; border-color: rgba(255, 62, 165, .45) !important; }
+.trade-tab.active[data-trade="short-close"] { background: rgba(212, 255, 63, .1) !important; color: var(--lime) !important; border-color: rgba(212, 255, 63, .45) !important; }
+#confirm-short-open-btn { background: rgba(255, 62, 165, .14) !important; border: 1px solid rgba(255, 62, 165, .5) !important; color: var(--magenta) !important; }
+.quantity-btns { gap: 5px; }
+.quantity-btns button {
+    background: rgba(82, 242, 255, .05);
+    border: 1px solid var(--border-color);
+    border-radius: 0;
+    color: var(--primary-color);
+    font-family: var(--font-mono);
+    font-size: 9px;
+}
+.quantity-btns button:hover { background: rgba(82, 242, 255, .15); }
+.form-row.info-row { font-family: var(--font-mono); font-size: 10px; color: var(--text-secondary); }
+.trade-holdings { padding: 16px 18px; }
+.trade-holdings-header h3 { font-family: var(--font-display); font-size: 13px; letter-spacing: .1em; color: #fff; }
+
+/* ── 资产页 ── */
+.portfolio-summary { gap: 12px; margin-bottom: 14px; }
+.summary-card { padding: 14px 16px; text-align: left; }
+.summary-card .label { font-family: var(--font-mono); font-size: 9px; letter-spacing: .12em; text-transform: uppercase; color: var(--text-secondary); }
+.summary-card .value { font-family: var(--font-mono); font-size: 20px; font-weight: 600; color: #fff; }
+.faucet-actions-bar {
+    clip-path: none !important;
+    font-family: var(--font-mono);
+}
+#daily-checkin-btn { background: rgba(34, 227, 154, .12) !important; border: 1px solid rgba(34, 227, 154, .45) !important; color: var(--down-color) !important; border-radius: 0 !important; }
+#daily-checkin-btn:hover { background: rgba(34, 227, 154, .25) !important; }
+#bankruptcy-bailout-btn { background: rgba(255, 64, 96, .12) !important; border: 1px solid rgba(255, 64, 96, .45) !important; color: var(--up-color) !important; border-radius: 0 !important; }
+#faucet-status-tip { font-family: var(--font-mono); font-size: 10px !important; color: var(--text-secondary) !important; }
+.bailout-debt-tip {
+    background: rgba(243, 181, 106, .08) !important;
+    border: 1px solid rgba(243, 181, 106, .35) !important;
+    border-radius: 0 !important;
+    color: #f3b56a !important;
+    font-family: var(--font-mono);
+    font-size: 11px;
+}
+.portfolio-holdings, .portfolio-records { padding: 16px 18px; margin-bottom: 12px; }
+.portfolio-holdings h3, .portfolio-records h3 { font-family: var(--font-display); font-size: 14px; letter-spacing: .1em; color: #fff; margin-bottom: 12px; }
+.holdings-table th, .records-table th {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--text-secondary);
+    border-bottom: 1px solid var(--border-color);
+    padding: 9px 12px;
+}
+.holdings-table td, .records-table td {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    border-bottom: 1px solid rgba(82, 242, 255, .07);
+    padding: 9px 12px;
+}
+.holdings-table tr:hover td, .records-table tr:hover td { background: rgba(82, 242, 255, .03); }
+
+/* AI 额度兑换卡片 */
+.quota-exchange-card { padding: 16px 18px !important; margin: 12px 0 !important; }
+.quota-card-head h3, .quota-history h4 { font-family: var(--font-display); letter-spacing: .1em; }
+.quota-rate, .quota-min-hint, .quota-label { font-family: var(--font-mono); font-size: 10px; color: var(--text-secondary); }
+.quota-row input { background: rgba(0, 0, 0, .38) !important; border: 1px solid var(--border-color) !important; border-radius: 0 !important; color: var(--text-primary) !important; font-family: var(--font-mono) !important; }
+.quota-row input:focus { border-color: var(--lime) !important; }
+.quota-preview { color: var(--lime); font-family: var(--font-mono); }
+.quota-history { border-top-color: rgba(82, 242, 255, .1) !important; }
+.quota-history-item { border-bottom: 1px dashed rgba(82, 242, 255, .1) !important; font-family: var(--font-mono); }
+.quota-history-item .qh-main { color: var(--text-primary) !important; }
+.quota-bind-status { font-family: var(--font-mono); }
+
+/* ── 自动交易 / 个人中心 / 管理后台 / 事件 ── */
+.auto-trade-container { max-width: 1280px; margin: 0 auto; }
+.auto-trade-panel { padding: 16px 18px; }
+.auto-trade-header h2, .auto-trade-header h3 { font-family: var(--font-display); letter-spacing: .08em; }
+.auto-trade-tabs { gap: 4px; border-bottom: 1px solid var(--border-color); }
+.auto-trade-tab {
+    background: none;
+    border: 1px solid transparent;
+    border-radius: 0;
+    color: var(--text-secondary);
+    font-family: var(--font-display);
+    font-size: 12px;
+    letter-spacing: .1em;
+}
+.auto-trade-tab.active { color: var(--primary-color); border-color: var(--line-strong); background: rgba(82, 242, 255, .08); }
+.auto-trade-actions button, .auto-trade-form button [class*="btn"] { border-radius: 0 !important; }
+.auto-trade-panel select, .auto-trade-panel input, .auto-trade-panel textarea {
+    background: rgba(0, 0, 0, .38) !important;
+    border: 1px solid var(--border-color) !important;
+    border-radius: 0 !important;
+    color: var(--text-primary) !important;
+    font-family: var(--font-mono) !important;
+}
+.auto-trade-form label { font-family: var(--font-mono); font-size: 10px; letter-spacing: .08em; color: var(--text-secondary); }
+
+.profile-header { border-radius: 0 !important; padding: 26px 28px; }
+.profile-header::before {
+    content: '';
+    position: absolute;
+    top: -1px;
+    left: 14px;
+    width: 34px;
+    height: 2px;
+    background: var(--primary-color);
+    box-shadow: 0 0 10px var(--primary-color);
+}
+.avatar {
+    width: 78px;
+    height: 78px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, rgba(82, 242, 255, .25), rgba(255, 62, 165, .25));
+    border: 1px solid var(--line-strong);
+    box-shadow: 0 0 28px rgba(82, 242, 255, .18);
+    font-size: 34px;
+}
+.user-info h2 { font-family: var(--font-display); letter-spacing: .04em; color: #fff; }
+.stat-item .stat-value { font-family: var(--font-mono); color: var(--primary-color); }
+.stat-item .stat-label { font-family: var(--font-mono); font-size: 9px; letter-spacing: .1em; color: var(--text-secondary); }
+.achievements-section { padding: 18px 20px; margin-bottom: 12px; }
+.achievements-section h3 { font-family: var(--font-display); letter-spacing: .08em; }
+.achievement-item, .achievement-stat, .achievement-level {
+    border-radius: 0 !important;
+    background: rgba(82, 242, 255, .035) !important;
+    border: 1px solid var(--border-color) !important;
+}
+.profile-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.profile-actions button { border-radius: 0 !important; }
+
+.portfolio-container h2 { font-family: var(--font-display); letter-spacing: .04em; color: #fff; }
+#events-feed-list > div, .event-item {
+    background: rgba(82, 242, 255, .03) !important;
+    border: 1px solid var(--border-color) !important;
+    border-radius: 0 !important;
+}
+
+/* 通用表格/卡片/提示 */
+table { border-color: var(--border-color); }
+th { font-family: var(--font-mono); font-size: 10px; letter-spacing: .06em; color: var(--text-secondary); }
+td { font-family: var(--font-mono); }
+hr { border-color: var(--border-color); }
+.modal-content {
+    border-radius: 0 !important;
+    min-width: 340px;
+    max-width: 460px;
+    padding: 22px 24px;
+}
+.modal { background: rgba(2, 5, 10, .78); backdrop-filter: blur(4px); }
+.modal-content h3 { font-family: var(--font-display); letter-spacing: .1em; color: var(--primary-color); }
+.setting-item { border-bottom: 1px dashed rgba(82, 242, 255, .12); font-family: var(--font-mono); font-size: 12px; }
+.modal-actions { display: flex; gap: 8px; }
+.modal-content .btn-primary, .modal-content .btn-secondary { border-radius: 0 !important; margin-top: 12px; }
+.toast {
+    background: rgba(9, 15, 27, .96);
+    border: 1px solid var(--line-strong);
+    border-left: 3px solid var(--primary-color);
+    border-radius: 0;
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    box-shadow: 0 0 30px rgba(0, 0, 0, .7), 0 0 16px rgba(82, 242, 255, .12);
+}
+.toast.toast-error { border-left-color: var(--up-color); border-color: rgba(255, 64, 96, .5); }
+.toast.toast-success { border-left-color: var(--down-color); border-color: rgba(34, 227, 154, .45); }
+.toast.toast-info { border-left-color: var(--primary-color); }
+
+/* 其他零散内联样式覆盖 */
+#admin-health-detail { color: var(--up-color) !important; font-family: var(--font-mono); }
+#admin-health-summary, #admin-feed-last { font-family: var(--font-mono); }
+.setting-item select { font-family: var(--font-mono); }
+settings, .btn-text { font-family: var(--font-mono); }
+input[type="checkbox"] { accent-color: var(--primary-color); }
+
+/* ── 移动端 ── */
+@media (max-width: 1200px) {
+    .market-sidebar { width: 248px; min-width: 220px; }
+}
+@media (max-width: 767px) {
+    .main-header { margin: 8px 8px 0; padding: 8px 10px; top: 6px; clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px)); }
+    .logo { font-size: 14px; gap: 8px; }
+    .logo::before { width: 26px; height: 26px; font-size: 11px; }
+    .logo-sub { display: none; }
+    .main-nav { margin-top: 8px; gap: 3px; justify-content: flex-start; overflow-x: auto; flex-wrap: nowrap; padding-bottom: 2px; }
+    .main-nav button { padding: 6px 10px; font-size: 10px; white-space: nowrap; }
+    .event-banner { margin: 8px 8px 0; padding: 5px 10px; gap: 8px; }
+    .event-ticker { font-size: 10px; }
+    .page { padding: 10px 8px 18px; }
+    .market-container { gap: 10px; min-height: 0; }
+    .market-sidebar { width: 100%; max-width: none; max-height: none; }
+    .market-main { max-height: none; padding: 12px; }
+    .stock-list { max-height: 300px; }
+    .stock-item { padding: 9px 10px; }
+    .detail-header { gap: 8px 12px; padding-bottom: 9px; }
+    .stock-info h2, #detail-name { font-size: 20px; }
+    #detail-price { font-size: 26px; }
+    .market-time-info { margin-left: 0; flex-basis: 100%; }
+    .market-sentiment-strip { font-size: 9px !important; padding: 6px 8px !important; gap: 5px !important; }
+    .detail-chart { height: 360px; }
+    .detail-quote { flex-direction: row; gap: 8px; }
+    .quote-col { padding: 2px 8px; }
+    .quote-item { padding: 5px 0; font-size: 10px; }
+    .detail-actions { gap: 8px; }
+    .detail-actions button { padding: 11px 6px; font-size: 12px !important; }
+    .trade-panel { padding: 14px 12px; }
+    .trade-tabs { flex-wrap: wrap; gap: 4px; }
+    .trade-tab { flex: 1 1 42%; padding: 9px 6px; font-size: 11px; }
+    .portfolio-summary { gap: 8px; }
+    .summary-card { padding: 10px 12px; }
+    .summary-card .value { font-size: 15px; }
+    .summary-card .label { font-size: 8px; }
+    .portfolio-holdings, .portfolio-records { padding: 12px 10px; }
+    .holdings-table th, .holdings-table td { padding: 8px 8px; }
+    .faucet-actions-bar { flex-wrap: wrap; gap: 8px !important; padding: 10px 10px !important; }
+    #faucet-status-tip { margin-left: 0 !important; flex-basis: 100%; }
+    .quota-exchange-card { padding: 12px !important; }
+    .quota-row { gap: 6px; }
+    .quota-label { min-width: 90px; }
+    .quota-row input { width: 140px; }
+    .quota-preview { min-width: 0; }
+    .profile-header { padding: 18px 16px; }
+    .avatar { width: 62px; height: 62px; font-size: 26px; }
+    .achievements-section { padding: 14px 12px; }
+    .modal-content { min-width: 0; width: calc(100vw - 28px); max-width: 420px; padding: 18px 16px; }
+    .chart-hint { display: none; }
+    .toast { max-width: calc(100vw - 24px); font-size: 11px; }
+}

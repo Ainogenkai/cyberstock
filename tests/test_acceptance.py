@@ -369,5 +369,20 @@ else:
     st, r = api("/api/portfolio.php?action=quota_exchange", {"amount": 50000, "client_req_id": f"qu{sfx}"}, t_b)
     check("解绑后兑换被拒 (需先绑定)", st == 400, r)
 
+print("=== [8] 合并轮询接口 (poll) ===")
+st, r = api("/api/market.php?action=poll")
+poll_ok = (st == 200 and isinstance(r.get("data"), dict)
+           and isinstance(r["data"].get("quotes"), list) and len(r["data"]["quotes"]) > 0
+           and isinstance(r["data"].get("events"), list))
+check("poll 返回行情与事件 (兼容旧接口)", poll_ok,
+      r if st != 200 else {"quotes": len(r["data"].get("quotes", [])), "events": len(r["data"].get("events", []))})
+code0 = r["data"]["quotes"][0]["code"] if st == 200 and r["data"].get("quotes") else "USD"
+st, r = api(f"/api/market.php?action=poll&code={code0}")
+poll_ok2 = (st == 200 and isinstance(r.get("data"), dict)
+            and isinstance(r["data"].get("stock"), dict) and r["data"]["stock"].get("code") == code0
+            and isinstance(r["data"].get("candles"), list))
+check("poll 带 code 返回详情与 K 线", poll_ok2,
+      r if st != 200 else {"stock": (r["data"].get("stock") or {}).get("code"), "candles": len(r["data"].get("candles", []))})
+
 print(f"\n{'='*54}\n通过: {ok}  失败: {fail}")
 sys.exit(1 if fail else 0)

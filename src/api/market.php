@@ -430,7 +430,9 @@ function getSystemNewsTemplates(): array {
  * 评估玩家群体行为并触发驱动事件
  */
 function evaluateMarketEvents(PDO $db): void {
-    // 1. 检查最近 120 秒内成交最活跃的股票行为
+    // 1. 检查最近 120 秒内成交最活跃的股票行为 (2.1.1: 无近期成交时 EXISTS 短路, 跳过聚合查询)
+    $hasRecentTrades = (bool)$db->query("SELECT EXISTS(SELECT 1 FROM trades WHERE created_at >= CURRENT_TIMESTAMP - INTERVAL '120 seconds')")->fetchColumn();
+    if ($hasRecentTrades) {
     $stmtTradeAgg = $db->query('
         SELECT 
             t.stock_code, s.name AS stock_name, s.industry,
@@ -496,6 +498,7 @@ function evaluateMarketEvents(PDO $db): void {
             }
         }
     }
+    }
 
     // 2. 检查是否有熔断股票触发告警
     $stmtCb = $db->query('SELECT code, name, industry FROM stocks WHERE status = \'CIRCUIT_BREAKER\'');
@@ -559,39 +562,7 @@ $db = DB::getConnection();
 switch ($action) {
     case 'list':
         $limit = max(5, min(50, (int)($_GET['limit'] ?? 20)));
-        $stmt = $db->prepare('
-            SELECT 
-                id, title, content, category, source_type, stock_code, industry, impact_factor, 
-                duration_sec, is_active,
-                (expires_at > CURRENT_TIMESTAMP AND is_active = TRUE) AS is_currently_active,
-                TO_CHAR(created_at, \'YYYY-MM-DD HH24:MI:SS\') AS created_time,
-                TO_CHAR(expires_at, \'YYYY-MM-DD HH24:MI:SS\') AS expires_time
-            FROM market_events
-            ORDER BY created_at DESC
-            LIMIT :limit
-        ');
-        $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
-        $stmt->execute();
-        $events = $stmt->fetchAll();
-
-        $formatted = array_map(function($ev) {
-            return [
-                'id' => (int)$ev['id'],
-                'title' => $ev['title'],
-                'content' => $ev['content'],
-                'category' => $ev['category'],
-                'source_type' => $ev['source_type'],
-                'stock_code' => $ev['stock_code'],
-                'industry' => $ev['industry'],
-                'impact_factor' => (float)$ev['impact_factor'],
-                'duration_sec' => (int)$ev['duration_sec'],
-                'is_active' => filter_var($ev['is_currently_active'], FILTER_VALIDATE_BOOLEAN),
-                'created_at' => $ev['created_time'],
-                'expires_at' => $ev['expires_time']
-            ];
-        }, $events);
-
-        jsonResponse(['events' => $formatted]);
+        jsonResponse(['events' => eventsListPayload($db, $limit)]);
         break;
 
     case 'create':
@@ -843,44 +814,36 @@ function advanceMarketTick(PDO $db, bool $force = false): array {
         WHERE code = :code
     ');
 
-    $stmtCandle = $db->prepare('
+    // 2.1.1 性能: 分钟 K 线由「逐股 N 条 UPSERT」合并为单条批量 SQL;
+    // 且仅在 close/high/low 确实变化时才 UPDATE (静默 tick 不产生写放大 / WAL / 死元组)。
+    // 与旧逻辑完全等价: open 保留分钟内首值, high/low 累积, close 取最新价;
+    // 熔断股(本 tick 仍为 CIRCUIT_BREAKER)与休市 A 股不记 K 线。
+    $ashareOpenSql = $ashareOpen ? 'TRUE' : "(code !~ '^[0-9]{6}$')";
+    $stmtCandle = $db->prepare("
         INSERT INTO candles (stock_code, period, candle_time, open, high, low, close, volume, amount)
-        VALUES (:code, \'1m\', :time, :open, :price, :price, :price, 0, 0)
+        SELECT code, '1m', :time, current_price, current_price, current_price, current_price, 0, 0
+        FROM stocks
+        WHERE status <> 'CIRCUIT_BREAKER'
+          AND ({$ashareOpenSql})
         ON CONFLICT (stock_code, period, candle_time) DO UPDATE SET
             open = candles.open,
             high = GREATEST(candles.high, EXCLUDED.high),
             low = LEAST(candles.low, EXCLUDED.low),
             close = EXCLUDED.close
-    ');
+        WHERE candles.close IS DISTINCT FROM EXCLUDED.close
+           OR candles.high < EXCLUDED.high
+           OR candles.low > EXCLUDED.low
+    ");
+    $stmtCandle->execute(['time' => $minuteBucket]);
 
+    // 熔断到期恢复 (原逐股循环状态恢复保持; 本 tick 不记 K 线, 下 tick 起正常)
     foreach ($stocks as $stock) {
-        $code = $stock['code'];
-        $curPrice = (float)$stock['current_price'];
-        $status = $stock['status'];
-        $cbUntil = $stock['circuit_breaker_until'];
-        $isAshare = (bool)preg_match('/^\d{6}$/', $code);
-
-        // 检查熔断恢复
-        if ($status === 'CIRCUIT_BREAKER') {
+        if ($stock['status'] === 'CIRCUIT_BREAKER') {
+            $cbUntil = $stock['circuit_breaker_until'];
             if ($cbUntil && strtotime($cbUntil) <= $now) {
-                $stmtUpStock->execute(['status' => 'TRADING', 'cb_until' => null, 'code' => $code]);
+                $stmtUpStock->execute(['status' => 'TRADING', 'cb_until' => null, 'code' => $stock['code']]);
             }
-            continue; // 熔断期间价格冻结
         }
-
-        // A 股休市冻结 (价格与盘口都静止; 汇率标的 24h 可交易)
-        if ($isAshare && !$ashareOpen) {
-            continue;
-        }
-
-        // 窗口内系统不做任何自动调价 (拉取点由 engineRepriceToAnchor 一次跳到位)
-        // K 线: 每 Tick 记录当前价 (分钟内累积 high/low, 成交量由真实成交聚合)
-        $stmtCandle->execute([
-            'code' => $code,
-            'time' => $minuteBucket,
-            'open' => $curPrice,
-            'price' => $curPrice
-        ]);
     }
 
     // A 股开盘瞬间: 为全部 A 股挂出双边阶梯 (仅此一次)
@@ -929,15 +892,17 @@ function advanceMarketTick(PDO $db, bool $force = false): array {
 
 
 // ==============================================================================
-// HTTP 入口: 行情/详情/K线 (旧网址 /api/market.php → api.php 路由至此)
+// 2.1.1 行情接口共用计算函数 (quotes/poll 复用, 保持旧接口输出结构不变)
 // ==============================================================================
-function marketDispatch(): void {
-$action = $_GET['action'] ?? 'quotes';
-$db = DB::getConnection();
-
-switch ($action) {
-    case 'quotes':
-        // 行情轮询，顺带执行防饿死 Tick
+function marketQuotesPayload(PDO $db): array {
+    // 防饿死 Tick 快速旁路: worker 正常时 last_tick_time 每 3 秒刷新,
+    // 无锁读取时间差即可跳过事务, 避免每个行情轮询请求都去抢 market_state 行锁;
+    // 仅当 worker 落后 (≥2.5s) 且市场未暂停时才走原 advanceMarketTick (内部仍有锁与节流保护)。
+    $stateProbe = $db->query('SELECT is_paused, EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - last_tick_time)) AS tick_age FROM market_state WHERE id = 1')->fetch();
+    $needTick = !$stateProbe
+        || $stateProbe['tick_age'] === null
+        || (!filter_var($stateProbe['is_paused'], FILTER_VALIDATE_BOOLEAN) && (float)$stateProbe['tick_age'] >= 2.5);
+    if ($needTick) {
         DB::beginTransaction();
         try {
             advanceMarketTick($db, false);
@@ -946,79 +911,286 @@ switch ($action) {
             DB::rollBack();
             error_log('Auto tick error: ' . $e->getMessage());
         }
+    }
 
-        // 全服玩家人数与资本扩容乘数
-        $playerCount = max(1, (int)$db->query("SELECT COUNT(*) FROM users WHERE role = 'user'")->fetchColumn());
-        $totalCapital = (float)$db->query("SELECT COALESCE(SUM(balance + locked_margin), 0) FROM users WHERE role <> 'system'")->fetchColumn();
-        $capitalMultiplier = max(1.0, round(1.0 + ($totalCapital - 2000000.0) / 10000000.0, 2));
+    // 全服玩家人数与资本扩容乘数 (合并为单条聚合查询)
+    $agg = $db->query("
+        SELECT
+            COUNT(*) FILTER (WHERE role = 'user') AS player_count,
+            COALESCE(SUM(balance + locked_margin) FILTER (WHERE role <> 'system'), 0) AS total_capital
+        FROM users
+    ")->fetch();
+    $playerCount = max(1, (int)($agg['player_count'] ?? 0));
+    $totalCapital = (float)($agg['total_capital'] ?? 0);
+    $capitalMultiplier = max(1.0, round(1.0 + ($totalCapital - 2000000.0) / 10000000.0, 2));
 
-        $stmt = $db->query('
-            SELECT 
-                code, name, industry, current_price, prev_close, open_price, high_price, low_price, 
-                volume, amount, status, unlock_required_users, total_shares, max_short_shares, is_frozen,
-                (code ~ \'^[0-9]{6}$\') AS is_ashare,
-                ROUND((current_price - prev_close), 2) AS change_val,
-                ROUND(((current_price - prev_close) / prev_close * 100.0), 2) AS change_percent,
-                ROUND((prev_close * (1 + ' . PRICE_LIMIT_RATE . ')), 2) AS limit_up,
-                ROUND((prev_close * (1 - ' . PRICE_LIMIT_RATE . ')), 2) AS limit_down
-            FROM stocks
-            ORDER BY 
-                CASE WHEN code = \'999999\' THEN 0 ELSE 1 END,
-                amount DESC, code ASC
-        ');
-        $quotes = $stmt->fetchAll();
+    $stmt = $db->query('
+        SELECT 
+            code, name, industry, current_price, prev_close, open_price, high_price, low_price, 
+            volume, amount, status, unlock_required_users, total_shares, max_short_shares, is_frozen,
+            (code ~ \'^[0-9]{6}$\') AS is_ashare,
+            ROUND((current_price - prev_close), 2) AS change_val,
+            ROUND(((current_price - prev_close) / prev_close * 100.0), 2) AS change_percent,
+            ROUND((prev_close * (1 + ' . PRICE_LIMIT_RATE . ')), 2) AS limit_up,
+            ROUND((prev_close * (1 - ' . PRICE_LIMIT_RATE . ')), 2) AS limit_down
+        FROM stocks
+        ORDER BY 
+            CASE WHEN code = \'999999\' THEN 0 ELSE 1 END,
+            amount DESC, code ASC
+    ');
+    $quotes = $stmt->fetchAll();
 
-        // 格式化数值字段
-        $formatted = array_map(function($item) use ($playerCount, $capitalMultiplier) {
-            $isUnlocked = ((int)($item['unlock_required_users'] ?? 1) <= $playerCount);
-            $isFrozen = (bool)$item['is_frozen'];
-            return [
-                'code' => $item['code'],
-                'name' => $item['name'],
-                'industry' => $item['industry'],
-                'current_price' => (float)$item['current_price'],
-                'prev_close' => (float)$item['prev_close'],
-                'open_price' => (float)$item['open_price'],
-                'high_price' => (float)$item['high_price'],
-                'low_price' => (float)$item['low_price'],
-                'volume' => (int)$item['volume'],
-                'amount' => (float)$item['amount'],
-                'status' => $item['status'],
-                'change' => (float)$item['change_val'],
-                'change_percent' => (float)$item['change_percent'],
-                'limit_up' => (float)$item['limit_up'],
-                'limit_down' => (float)$item['limit_down'],
-                'unlock_required_users' => (int)($item['unlock_required_users'] ?? 1),
-                'is_unlocked' => $isUnlocked,
-                'is_ashare' => (bool)$item['is_ashare'],
-                'is_frozen' => $isFrozen,
-                'tradable' => ($isUnlocked && !$isFrozen && $item['status'] === 'TRADING'),
-                'effective_total_shares' => (int)(($item['total_shares'] ?? 200000) * $capitalMultiplier),
-                'effective_max_short' => (int)(($item['max_short_shares'] ?? 60000) * $capitalMultiplier),
-            ];
-        }, $quotes);
+    $formatted = array_map(function($item) use ($playerCount, $capitalMultiplier) {
+        $isUnlocked = ((int)($item['unlock_required_users'] ?? 1) <= $playerCount);
+        $isFrozen = (bool)$item['is_frozen'];
+        return [
+            'code' => $item['code'],
+            'name' => $item['name'],
+            'industry' => $item['industry'],
+            'current_price' => (float)$item['current_price'],
+            'prev_close' => (float)$item['prev_close'],
+            'open_price' => (float)$item['open_price'],
+            'high_price' => (float)$item['high_price'],
+            'low_price' => (float)$item['low_price'],
+            'volume' => (int)$item['volume'],
+            'amount' => (float)$item['amount'],
+            'status' => $item['status'],
+            'change' => (float)$item['change_val'],
+            'change_percent' => (float)$item['change_percent'],
+            'limit_up' => (float)$item['limit_up'],
+            'limit_down' => (float)$item['limit_down'],
+            'unlock_required_users' => (int)($item['unlock_required_users'] ?? 1),
+            'is_unlocked' => $isUnlocked,
+            'is_ashare' => (bool)$item['is_ashare'],
+            'is_frozen' => $isFrozen,
+            'tradable' => ($isUnlocked && !$isFrozen && $item['status'] === 'TRADING'),
+            'effective_total_shares' => (int)(($item['total_shares'] ?? 200000) * $capitalMultiplier),
+            'effective_max_short' => (int)(($item['max_short_shares'] ?? 60000) * $capitalMultiplier),
+        ];
+    }, $quotes);
 
-        // 排序: 当前可交易的排最前, 其余(未解锁/休市冻结/停牌)依次在后; 组内保持原有热度序
-        usort($formatted, function($a, $b) {
-            if ($a['tradable'] !== $b['tradable']) {
-                return $a['tradable'] ? -1 : 1;
-            }
-            // 可交易组内: 彩蛋股优先
-            $ax = ($a['code'] === '999999') ? 0 : 1;
-            $bx = ($b['code'] === '999999') ? 0 : 1;
-            if ($ax !== $bx) {
-                return $ax - $bx;
-            }
-            return $b['amount'] <=> $a['amount'];
-        });
+    usort($formatted, function($a, $b) {
+        if ($a['tradable'] !== $b['tradable']) {
+            return $a['tradable'] ? -1 : 1;
+        }
+        $ax = ($a['code'] === '999999') ? 0 : 1;
+        $bx = ($b['code'] === '999999') ? 0 : 1;
+        if ($ax !== $bx) {
+            return $ax - $bx;
+        }
+        return $b['amount'] <=> $a['amount'];
+    });
 
-        jsonResponse([
-            'quotes' => $formatted,
-            'count' => count($formatted),
-            'player_count' => $playerCount,
-            'capital_multiplier' => $capitalMultiplier,
-            'total_market_capital' => $totalCapital
-        ]);
+    return [
+        'quotes' => $formatted,
+        'count' => count($formatted),
+        'player_count' => $playerCount,
+        'capital_multiplier' => $capitalMultiplier,
+        'total_market_capital' => $totalCapital
+    ];
+}
+
+function marketStockDetailPayload(PDO $db, string $code): array {
+    $stmt = $db->prepare('
+        SELECT 
+            code, name, industry, current_price, prev_close, open_price, high_price, low_price, 
+            volume, amount, liquidity_depth, total_shares, max_short_shares, unlock_required_users, status, circuit_breaker_until,
+            ROUND((current_price - prev_close), 2) AS change_val,
+            ROUND(((current_price - prev_close) / prev_close * 100.0), 2) AS change_percent,
+            ROUND((prev_close * (1 + ' . PRICE_LIMIT_RATE . ')), 2) AS limit_up,
+            ROUND((prev_close * (1 - ' . PRICE_LIMIT_RATE . ')), 2) AS limit_down
+        FROM stocks
+        WHERE code = :code
+    ');
+    $stmt->execute(['code' => $code]);
+    $stock = $stmt->fetch();
+
+    if (!$stock) {
+        errorResponse('未找到指定的股票: ' . htmlspecialchars($code), 404);
+    }
+
+    $cur = (float)$stock['current_price'];
+    $prev = (float)$stock['prev_close'];
+    $lUp = (float)$stock['limit_up'];
+    $lDown = (float)$stock['limit_down'];
+
+    // 真实五档买卖盘 (来自订单簿 orders 表, 2.0 撮合引擎产物)
+    $stmtBook = $db->prepare("
+        SELECT direction, price, SUM(remaining_quantity) AS vol
+        FROM orders
+        WHERE stock_code = :c AND status IN ('PENDING','PARTIALLY_FILLED') AND remaining_quantity > 0
+        GROUP BY direction, price
+        ORDER BY price
+    ");
+    $stmtBook->execute(['c' => $code]);
+    $bookRows = $stmtBook->fetchAll();
+
+    $bids = [];
+    $asks = [];
+    foreach ($bookRows as $row) {
+        if ($row['direction'] === 'BUY') {
+            $bids[] = ['price' => (float)$row['price'], 'volume' => (int)$row['vol']];
+        } else {
+            $asks[] = ['price' => (float)$row['price'], 'volume' => (int)$row['vol']];
+        }
+    }
+    usort($bids, fn($a, $b) => $b['price'] <=> $a['price']);
+    usort($asks, fn($a, $b) => $a['price'] <=> $b['price']);
+    $bids = array_slice($bids, 0, 5);
+    $asks = array_slice($asks, 0, 5);
+    foreach ($bids as $i => &$b) { $b['level'] = '买' . ($i + 1); }
+    unset($b);
+    foreach ($asks as $i => &$a) { $a['level'] = '卖' . ($i + 1); }
+    unset($a);
+
+    $stmtEv = $db->prepare('
+        SELECT id, title, content, category, impact_factor, created_at, expires_at 
+        FROM market_events 
+        WHERE is_active = TRUE AND expires_at > CURRENT_TIMESTAMP 
+          AND (stock_code = :c OR industry = :ind)
+        ORDER BY created_at DESC LIMIT 5
+    ');
+    $stmtEv->execute(['c' => $code, 'ind' => $stock['industry']]);
+    $events = $stmtEv->fetchAll();
+
+    // 持仓统计 (参数化查询，避免拼接)
+    $stmtHeld = $db->prepare("SELECT COALESCE(SUM(quantity), 0) FROM positions WHERE stock_code = :c AND position_type = 'LONG'");
+    $stmtHeld->execute(['c' => $code]);
+    $heldShares = (int)$stmtHeld->fetchColumn();
+
+    $stmtBorrowed = $db->prepare("SELECT COALESCE(SUM(quantity), 0) FROM positions WHERE stock_code = :c AND position_type = 'SHORT'");
+    $stmtBorrowed->execute(['c' => $code]);
+    $borrowedShortShares = (int)$stmtBorrowed->fetchColumn();
+
+    // 2.1.1: 原实现同一请求内重复 COUNT 了两次, 这里只查一次复用
+    $playerCount = max(1, (int)$db->query("SELECT COUNT(*) FROM users WHERE role = 'user'")->fetchColumn());
+    $isUnlocked = ((int)($stock['unlock_required_users'] ?? 1) <= $playerCount);
+
+    return [
+        'code' => $stock['code'],
+        'name' => $stock['name'],
+        'industry' => $stock['industry'],
+        'current_price' => $cur,
+        'prev_close' => $prev,
+        'open_price' => (float)$stock['open_price'],
+        'high_price' => (float)$stock['high_price'],
+        'low_price' => (float)$stock['low_price'],
+        'volume' => (int)$stock['volume'],
+        'amount' => (float)$stock['amount'],
+        'status' => $stock['status'],
+        'change' => (float)$stock['change_val'],
+        'change_percent' => (float)$stock['change_percent'],
+        'limit_up' => $lUp,
+        'limit_down' => $lDown,
+        'order_book' => [
+            'bids' => $bids,
+            'asks' => array_reverse($asks) // 卖五到卖一呈现
+        ],
+        'active_events' => $events,
+        'total_shares' => (int)($stock['total_shares'] ?? 200000),
+        'max_short_shares' => (int)($stock['max_short_shares'] ?? 60000),
+        'unlock_required_users' => (int)($stock['unlock_required_users'] ?? 1),
+        'is_unlocked' => $isUnlocked,
+        'is_ashare' => (bool)preg_match('/^\d{6}$/', $stock['code']),
+        'is_frozen' => !empty($stock['is_frozen']),
+        'tradable' => ($isUnlocked && empty($stock['is_frozen']) && $stock['status'] === 'TRADING'),
+        'held_shares' => $heldShares,
+        'borrowed_short_shares' => $borrowedShortShares
+    ];
+}
+
+function marketCandlesPayload(PDO $db, string $code, string $period, int $limit): array {
+    $stmt = $db->prepare('
+        SELECT 
+            TO_CHAR(candle_time, \'YYYY-MM-DD HH24:MI\') AS time_str,
+            open, high, low, close, volume, amount
+        FROM candles
+        WHERE stock_code = :code AND period = :p
+        ORDER BY candle_time DESC
+        LIMIT :limit
+    ');
+    $stmt->bindValue(':code', $code);
+    $stmt->bindValue(':p', $period);
+    $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
+    $stmt->execute();
+    $rows = array_reverse($stmt->fetchAll());
+
+    $candles = array_map(function($r) {
+        return [
+            'time' => $r['time_str'],
+            'open' => (float)$r['open'],
+            'high' => (float)$r['high'],
+            'low' => (float)$r['low'],
+            'close' => (float)$r['close'],
+            'volume' => (int)$r['volume'],
+            'amount' => (float)$r['amount']
+        ];
+    }, $rows);
+
+    return [
+        'stock_code' => $code,
+        'period' => $period,
+        'candles' => $candles
+    ];
+}
+
+function eventsListPayload(PDO $db, int $limit): array {
+    $limit = max(5, min(50, $limit));
+    $stmt = $db->prepare('
+        SELECT 
+            id, title, content, category, source_type, stock_code, industry, impact_factor, 
+            duration_sec, is_active,
+            (expires_at > CURRENT_TIMESTAMP AND is_active = TRUE) AS is_currently_active,
+            TO_CHAR(created_at, \'YYYY-MM-DD HH24:MI:SS\') AS created_time,
+            TO_CHAR(expires_at, \'YYYY-MM-DD HH24:MI:SS\') AS expires_time
+        FROM market_events
+        ORDER BY created_at DESC
+        LIMIT :limit
+    ');
+    $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
+    $stmt->execute();
+    $events = $stmt->fetchAll();
+
+    return array_map(function($ev) {
+        return [
+            'id' => (int)$ev['id'],
+            'title' => $ev['title'],
+            'content' => $ev['content'],
+            'category' => $ev['category'],
+            'source_type' => $ev['source_type'],
+            'stock_code' => $ev['stock_code'],
+            'industry' => $ev['industry'],
+            'impact_factor' => (float)$ev['impact_factor'],
+            'duration_sec' => (int)$ev['duration_sec'],
+            'is_active' => filter_var($ev['is_currently_active'], FILTER_VALIDATE_BOOLEAN),
+            'created_at' => $ev['created_time'],
+            'expires_at' => $ev['expires_time']
+        ];
+    }, $events);
+}
+
+// ==============================================================================
+// HTTP 入口: 行情/详情/K线 (旧网址 /api/market.php → api.php 路由至此)
+// ==============================================================================
+function marketDispatch(): void {
+$action = $_GET['action'] ?? 'quotes';
+$db = DB::getConnection();
+
+switch ($action) {
+    case 'poll':
+        // 2.1.1 合并轮询: 一次请求返回行情 + 事件 + (可选)选中标的详情/K线, 减少客户端轮询请求数
+        $payload = marketQuotesPayload($db);
+        $payload['events'] = eventsListPayload($db, 5);
+        $code = trim((string)($_GET['code'] ?? ''));
+        if ($code !== '') {
+            $payload['stock'] = marketStockDetailPayload($db, $code);
+            $payload['candles'] = marketCandlesPayload($db, $code, '1m', 60)['candles'];
+        }
+        jsonResponse($payload);
+        break;
+
+    case 'quotes':
+        jsonResponse(marketQuotesPayload($db));
         break;
 
     case 'detail':
@@ -1026,115 +1198,7 @@ switch ($action) {
         if (empty($code)) {
             errorResponse('请提供股票代码');
         }
-
-        $stmt = $db->prepare('
-            SELECT 
-                code, name, industry, current_price, prev_close, open_price, high_price, low_price, 
-                volume, amount, liquidity_depth, total_shares, max_short_shares, unlock_required_users, status, circuit_breaker_until,
-                ROUND((current_price - prev_close), 2) AS change_val,
-                ROUND(((current_price - prev_close) / prev_close * 100.0), 2) AS change_percent,
-                ROUND((prev_close * (1 + ' . PRICE_LIMIT_RATE . ')), 2) AS limit_up,
-                ROUND((prev_close * (1 - ' . PRICE_LIMIT_RATE . ')), 2) AS limit_down
-            FROM stocks
-            WHERE code = :code
-        ');
-        $stmt->execute(['code' => $code]);
-        $stock = $stmt->fetch();
-
-        if (!$stock) {
-            errorResponse('未找到指定的股票: ' . htmlspecialchars($code), 404);
-        }
-
-        $cur = (float)$stock['current_price'];
-        $prev = (float)$stock['prev_close'];
-        $lUp = (float)$stock['limit_up'];
-        $lDown = (float)$stock['limit_down'];
-
-        // 真实五档买卖盘 (来自订单簿 orders 表, 2.0 撮合引擎产物)
-        $stmtBook = $db->prepare("
-            SELECT direction, price, SUM(remaining_quantity) AS vol
-            FROM orders
-            WHERE stock_code = :c AND status IN ('PENDING','PARTIALLY_FILLED') AND remaining_quantity > 0
-            GROUP BY direction, price
-            ORDER BY price
-        ");
-        $stmtBook->execute(['c' => $code]);
-        $bookRows = $stmtBook->fetchAll();
-
-        $bids = [];
-        $asks = [];
-        foreach ($bookRows as $row) {
-            if ($row['direction'] === 'BUY') {
-                $bids[] = ['price' => (float)$row['price'], 'volume' => (int)$row['vol']];
-            } else {
-                $asks[] = ['price' => (float)$row['price'], 'volume' => (int)$row['vol']];
-            }
-        }
-        // 买盘取最高的 5 档 (价格降序), 卖盘取最低的 5 档 (价格升序)
-        usort($bids, fn($a, $b) => $b['price'] <=> $a['price']);
-        usort($asks, fn($a, $b) => $a['price'] <=> $b['price']);
-        $bids = array_slice($bids, 0, 5);
-        $asks = array_slice($asks, 0, 5);
-        // 补 level 标签 (买一..买五 / 卖一..卖五)
-        foreach ($bids as $i => &$b) { $b['level'] = '买' . ($i + 1); }
-        unset($b);
-        foreach ($asks as $i => &$a) { $a['level'] = '卖' . ($i + 1); }
-        unset($a);
-
-        // 查询当前股票生效中的事件
-        $stmtEv = $db->prepare('
-            SELECT id, title, content, category, impact_factor, created_at, expires_at 
-            FROM market_events 
-            WHERE is_active = TRUE AND expires_at > CURRENT_TIMESTAMP 
-              AND (stock_code = :c OR industry = :ind)
-            ORDER BY created_at DESC LIMIT 5
-        ');
-        $stmtEv->execute(['c' => $code, 'ind' => $stock['industry']]);
-        $events = $stmtEv->fetchAll();
-
-        // 持仓统计 (参数化查询，避免拼接)
-        $stmtHeld = $db->prepare("SELECT COALESCE(SUM(quantity), 0) FROM positions WHERE stock_code = :c AND position_type = 'LONG'");
-        $stmtHeld->execute(['c' => $code]);
-        $heldShares = (int)$stmtHeld->fetchColumn();
-
-        $stmtBorrowed = $db->prepare("SELECT COALESCE(SUM(quantity), 0) FROM positions WHERE stock_code = :c AND position_type = 'SHORT'");
-        $stmtBorrowed->execute(['c' => $code]);
-        $borrowedShortShares = (int)$stmtBorrowed->fetchColumn();
-
-        jsonResponse([
-            'stock' => [
-                'code' => $stock['code'],
-                'name' => $stock['name'],
-                'industry' => $stock['industry'],
-                'current_price' => $cur,
-                'prev_close' => $prev,
-                'open_price' => (float)$stock['open_price'],
-                'high_price' => (float)$stock['high_price'],
-                'low_price' => (float)$stock['low_price'],
-                'volume' => (int)$stock['volume'],
-                'amount' => (float)$stock['amount'],
-                'status' => $stock['status'],
-                'change' => (float)$stock['change_val'],
-                'change_percent' => (float)$stock['change_percent'],
-                'limit_up' => $lUp,
-                'limit_down' => $lDown,
-                'order_book' => [
-                    'bids' => $bids,
-                    'asks' => array_reverse($asks) // 卖五到卖一呈现
-                ],
-                'active_events' => $events,
-                'total_shares' => (int)($stock['total_shares'] ?? 200000),
-                'max_short_shares' => (int)($stock['max_short_shares'] ?? 60000),
-                'unlock_required_users' => (int)($stock['unlock_required_users'] ?? 1),
-                'is_unlocked' => ((int)($stock['unlock_required_users'] ?? 1) <= (int)$db->query("SELECT COUNT(*) FROM users WHERE role = 'user'")->fetchColumn()),
-                'is_ashare' => (bool)preg_match('/^\d{6}$/', $stock['code']),
-                'is_frozen' => !empty($stock['is_frozen']),
-                'tradable' => ((int)($stock['unlock_required_users'] ?? 1) <= (int)$db->query("SELECT COUNT(*) FROM users WHERE role = 'user'")->fetchColumn())
-                              && empty($stock['is_frozen']) && $stock['status'] === 'TRADING',
-                'held_shares' => $heldShares,
-                'borrowed_short_shares' => $borrowedShortShares
-            ]
-        ]);
+        jsonResponse(['stock' => marketStockDetailPayload($db, $code)]);
         break;
 
     case 'sentiment':
@@ -1206,43 +1270,10 @@ switch ($action) {
         $code = trim($_GET['code'] ?? '');
         $period = trim($_GET['period'] ?? '1m');
         $limit = max(10, min(300, (int)($_GET['limit'] ?? 60)));
-
         if (empty($code)) {
             errorResponse('请提供股票代码');
         }
-
-        $stmt = $db->prepare('
-            SELECT 
-                TO_CHAR(candle_time, \'YYYY-MM-DD HH24:MI\') AS time_str,
-                open, high, low, close, volume, amount
-            FROM candles
-            WHERE stock_code = :code AND period = :p
-            ORDER BY candle_time DESC
-            LIMIT :limit
-        ');
-        $stmt->bindValue(':code', $code);
-        $stmt->bindValue(':p', $period);
-        $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
-        $stmt->execute();
-        $rows = array_reverse($stmt->fetchAll());
-
-        $candles = array_map(function($r) {
-            return [
-                'time' => $r['time_str'],
-                'open' => (float)$r['open'],
-                'high' => (float)$r['high'],
-                'low' => (float)$r['low'],
-                'close' => (float)$r['close'],
-                'volume' => (int)$r['volume'],
-                'amount' => (float)$r['amount']
-            ];
-        }, $rows);
-
-        jsonResponse([
-            'stock_code' => $code,
-            'period' => $period,
-            'candles' => $candles
-        ]);
+        jsonResponse(marketCandlesPayload($db, $code, $period, $limit));
         break;
 
     case 'trades':

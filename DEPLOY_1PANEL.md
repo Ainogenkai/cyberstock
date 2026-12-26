@@ -1,8 +1,8 @@
 # 1Panel 部署与 OpenResty 反向代理指南
 
-本文档面向使用 **1Panel 运维面板** 的部署者，说明赛博多人股市（CyberStock）v2.1.0 及以上的部署、HTTPS 域名绑定、数据持久化、备份恢复、版本升级与常见问题排查。
+本文档面向使用 **1Panel 运维面板** 的部署者，说明赛博多人股市（CyberStock）v2.1.1 及以上的部署、HTTPS 域名绑定、数据持久化、备份恢复、版本升级与常见问题排查。
 
-> 适用版本：v2.1.0+（应用镜像由 GitHub Actions 自动构建并推送至 GHCR，服务器端无需上传源码与本地构建）。
+> 适用版本：v2.1.1+（应用镜像由 GitHub Actions 自动构建并推送至 GHCR，服务器端无需上传源码与本地构建）。
 
 ---
 
@@ -29,7 +29,7 @@
 | 变量 | 说明 |
 |---|---|
 | `WEB_PORT` | 宿主机 Web 端口，默认 `8080`（反向代理的目标端口） |
-| `CYBERSTOCK_TAG` | 应用镜像标签，默认 `latest`；发布后建议固定为具体版本，如 `v2.1.0` |
+| `CYBERSTOCK_TAG` | 应用镜像标签，默认 `latest`；发布后建议固定为具体版本，如 `v2.1.1` |
 | `DB_NAME` / `DB_USER` / `DB_PASSWORD` | PostgreSQL 数据库名、用户、密码（务必使用复杂密码） |
 | `APP_SECRET` | 预留安全密钥（32 位以上随机字符；当前版本未用于会话签名） |
 | `INITIAL_FUND` | 新用户初始虚拟资金，默认 `1000000` |
@@ -166,15 +166,15 @@ cat backup_manual.sql | docker exec -i cyberstock-postgres psql -U cyberstock_us
 ### 5.1 v2.0 → v2.1 升级
 
 1. 备份 `.env` 与数据库（见第四章）；
-2. 将项目目录中的 `docker-compose.yml` 更新为 v2.1.0 版本，并在 `.env` 中追加：
+2. 将项目目录中的 `docker-compose.yml` 更新为 v2.1.1 版本，并在 `.env` 中追加：
    ```ini
-   CYBERSTOCK_TAG=v2.1.0
+   CYBERSTOCK_TAG=v2.1.1
    NEWAPI_BASE_URL=https://api.example.com
    NEWAPI_EXCHANGE_TOKEN=nap_xxxxxxxx
    ```
    （不使用额度兑换功能时，`NEWAPI_*` 两项可留空。）
 3. 进入 **【容器】→【编排】→ `cyberstock`**，执行更新（或执行 `cd 项目目录 && docker compose pull && docker compose up -d`）；
-4. 容器启动后首次请求将自动完成数据库 schema 升级（版本 200 → 201，幂等），无需手工执行 SQL 或迁移脚本；
+4. 容器启动后首次请求将自动完成数据库 schema 升级（版本 200 → 202，幂等），无需手工执行 SQL 或迁移脚本；
 5. 确认管理后台「🩺 系统体检」卡片显示正常。
 
 说明：
@@ -193,7 +193,7 @@ cat backup_manual.sql | docker exec -i cyberstock-postgres psql -U cyberstock_us
 ### 5.3 本地自建镜像（不使用 GHCR 时）
 
 ```bash
-docker build -t ghcr.io/ainogenkai/cyberstock:v2.1.0 .
+docker build -t ghcr.io/ainogenkai/cyberstock:v2.1.1 .
 # 将 .env 中 CYBERSTOCK_TAG 设置为该标签，并执行 docker compose up -d
 ```
 
@@ -229,7 +229,7 @@ docker exec cyberstock-app tail -20 /tmp/worker.log
 ```
 
 - `php -v` 应显示 PHP 8.5.14；
-- `schema_meta.version` 应为 201（v2.1.0）；
+- `schema_meta.version` 应为 202（v2.1.1）；
 - worker 日志应出现周期性的「锚价抓取」记录；
 - 管理后台 →「🩺 系统体检」应为绿色正常，现金与股份守恒差额均为 0。
 

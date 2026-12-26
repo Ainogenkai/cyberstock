@@ -692,22 +692,20 @@ function engineAppendSystemLevel(PDO $db, array $stock, string $direction): ?arr
  */
 function engineExtendSystemLadder(PDO $db): int {
     TxLock::global($db); // 全市场逐档外推 (tick 内已持全局锁时为 no-op)
+    // 2.1.1 性能: 买卖两侧活性档位计数合并为单次聚合扫描 (原实现扫两遍 orders)
     $rows = $db->query("
         SELECT s.code, s.current_price, s.prev_close, s.total_shares, s.mm_base_price,
-               COALESCE(a.n, 0) AS live_asks, COALESCE(b.n, 0) AS live_bids
+               COALESCE(a.live_asks, 0) AS live_asks, COALESCE(a.live_bids, 0) AS live_bids
         FROM stocks s
         LEFT JOIN (
-            SELECT stock_code, COUNT(*) AS n FROM orders
-            WHERE is_system = TRUE AND direction = 'SELL'
+            SELECT stock_code,
+                   COUNT(*) FILTER (WHERE direction = 'SELL') AS live_asks,
+                   COUNT(*) FILTER (WHERE direction = 'BUY')  AS live_bids
+            FROM orders
+            WHERE is_system = TRUE
               AND status IN ('PENDING','PARTIALLY_FILLED') AND remaining_quantity > 0
             GROUP BY stock_code
         ) a ON a.stock_code = s.code
-        LEFT JOIN (
-            SELECT stock_code, COUNT(*) AS n FROM orders
-            WHERE is_system = TRUE AND direction = 'BUY'
-              AND status IN ('PENDING','PARTIALLY_FILLED') AND remaining_quantity > 0
-            GROUP BY stock_code
-        ) b ON b.stock_code = s.code
         WHERE s.status = 'TRADING' AND (s.code !~ '^[0-9]{6}$' OR s.is_frozen = FALSE)
     ")->fetchAll();
     if (!$rows) {

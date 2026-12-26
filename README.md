@@ -1,12 +1,12 @@
 # 赛博多人股市 (Cyber Stock Simulator)
 
-![Version](https://img.shields.io/badge/version-v2.1.0-blue) ![License](https://img.shields.io/badge/license-MIT-green)
+![Version](https://img.shields.io/badge/version-v2.1.1-blue) ![License](https://img.shields.io/badge/license-MIT-green)
 
 **CyberStock（赛博多人股市）** 是基于开源项目 [Stock-simulator](https://github.com/ljy969/Stock-simulator)（MIT License, Copyright (c) 2026 MOX）改造的**简体中文优先、支持多人同时在线交易的虚拟股票市场**，面向私人社群、团队娱乐与策略对抗场景。
 
 本项目为上述开源项目的衍生改造作品，遵循 MIT 许可证发布，版权与许可全文见根目录 [LICENSE](LICENSE)。
 
-> **当前版本 v2.1.0** — 新增 NewAPI 额度兑换与破产救助偿还机制；应用镜像由 GitHub Actions 自动构建发布。版本变更明细见 [CHANGELOG.md](CHANGELOG.md)，当前版本号以根目录 `VERSION` 文件为准。
+> **当前版本 v2.1.1** — 新增 NewAPI 额度兑换与破产救助偿还机制，并完成市场引擎与轮询链路性能优化；应用镜像由 GitHub Actions 自动构建发布（amd64 + arm64 双架构）。版本变更明细见 [CHANGELOG.md](CHANGELOG.md)，当前版本号以根目录 `VERSION` 文件为准。
 
 ---
 
@@ -211,7 +211,7 @@ CyberStock 在保留原项目经典界面风格、交互逻辑、Canvas K 线图
 
 ### 8.1 预构建镜像部署（推荐）
 
-应用镜像由 GitHub Actions 在推送 `v*` 标签时自动构建并推送至 GHCR（`ghcr.io/ainogenkai/cyberstock`，支持 `linux/amd64` 与 `linux/arm64`）。服务器端只需保留 `docker-compose.yml` 与 `.env` 两个文件：
+应用镜像由 GitHub Actions 在推送 `v*` 标签时自动构建并推送至 GHCR（`ghcr.io/ainogenkai/cyberstock`，支持 `linux/amd64` 与 `linux/arm64` 原生并行构建）。服务器端只需保留 `docker-compose.yml` 与 `.env` 两个文件：
 
 ```bash
 # 1. 准备环境变量
@@ -229,7 +229,7 @@ docker compose ps
 
 - 默认管理员账号为 `admin`，初始密码见 `src/api/init.sql` 中的种子账户，**首次登录后须立即修改**。
 - 默认注册邀请码见 `.env.example` 中的 `DEFAULT_INVITE_CODE`，**正式开放前须替换**。
-- 可固定镜像版本：在 `.env` 中设置 `CYBERSTOCK_TAG=v2.1.0`。
+- 可固定镜像版本：在 `.env` 中设置 `CYBERSTOCK_TAG=v2.1.1`。
 
 ### 8.2 本地构建镜像
 

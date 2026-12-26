@@ -518,7 +518,7 @@ final class TxLock {
 
 class DB {
     /** 当前 schema 版本 (DDL 集合变更时 +1); 库内标记一致即跳过全部 DDL */
-    private const SCHEMA_VERSION = 201;
+    private const SCHEMA_VERSION = 202;
 
     private static ?PDO $instance = null;
 
@@ -924,6 +924,29 @@ class DB {
                     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
                 CREATE INDEX IF NOT EXISTS idx_quota_exchanges_user ON quota_exchanges (user_id, created_at DESC);
+            ");
+
+            // ==========================================================
+            // 2.1.1 性能优化索引 (热查询覆盖; 全部 IF NOT EXISTS 幂等)
+            // ==========================================================
+            $pdo->exec("
+                -- 订单簿/撮合/五档盘口: 只索引未成交挂单
+                CREATE INDEX IF NOT EXISTS idx_orders_open_book
+                    ON orders (stock_code, direction, price)
+                    WHERE status IN ('PENDING', 'PARTIALLY_FILLED') AND remaining_quantity > 0;
+                -- 系统做市档位计数 (engineExtendSystemLadder 每 tick 调用)
+                CREATE INDEX IF NOT EXISTS idx_orders_system_open
+                    ON orders (stock_code, direction)
+                    WHERE is_system = TRUE AND status IN ('PENDING', 'PARTIALLY_FILLED') AND remaining_quantity > 0;
+                -- 按标的+持仓方向聚合 (详情页锁仓/借券统计、强平巡检)
+                CREATE INDEX IF NOT EXISTS idx_positions_stock_type
+                    ON positions (stock_code, position_type);
+                -- 用户资金流水按时间倒序查询
+                CREATE INDEX IF NOT EXISTS idx_account_ledger_user_time
+                    ON account_ledger (user_id, created_at DESC);
+                -- 按标的查询最近成交
+                CREATE INDEX IF NOT EXISTS idx_trades_stock_time
+                    ON trades (stock_code, created_at DESC);
             ");
 
             // 打版本标记: 之后所有连接直接跳过 DDL (避免多进程 Apache 反复执行 DDL 抢锁)

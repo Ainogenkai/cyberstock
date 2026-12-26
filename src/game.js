@@ -32,9 +32,8 @@ class CyberStockApp {
             window.I18n.init ? window.I18n.init() : window.I18n.applyToDOM();
         }
         this.bindEvents();
-        // 应用用户上次选择的主题偏好
-        const savedTheme = localStorage.getItem('cyberstock_theme');
-        if (savedTheme) this.applyTheme(savedTheme);
+        // 2.1.1 起统一为深色赛博霓虹主题, 不再读取旧主题偏好
+        document.body.classList.remove('light-theme', 'festival-theme');
         await this.checkAuth();
         this.startMarketPolling();
     }
@@ -131,6 +130,7 @@ class CyberStockApp {
         } catch (e) {}
         localStorage.removeItem('cyberstock_token');
         this.currentUser = null;
+        this._quotaHistoryLoaded = false;
         this.showToast('已安全退出登录', 'info');
         this.showScreen('auth-screen');
     }
@@ -139,17 +139,11 @@ class CyberStockApp {
     // 2. 服务端实时行情轮询驱动
     // ==============================================================
     startMarketPolling() {
-        this.fetchMarketQuotes();
-        this.fetchEventsBanner();
+        this.pollMarketData();
 
         if (this.pollingTimer) clearInterval(this.pollingTimer);
         this.pollingTimer = setInterval(() => {
-            this.fetchMarketQuotes(true);
-            this.fetchEventsBanner();
-            if (this.selectedStock) {
-                this.fetchStockDetail(this.selectedStock.code, true);
-                this.fetchCandles(this.selectedStock.code);
-            }
+            this.pollMarketData(true);
             const activePage = document.querySelector('.page.active');
             if (activePage && activePage.id === 'portfolio-page') {
                 this.fetchPortfolio(true);
@@ -158,6 +152,43 @@ class CyberStockApp {
                 this.fetchAutoTradeStrategies(true);
             }
         }, this.getRefreshRate());
+    }
+
+    // 2.1.1 合并轮询: 一次请求获取 行情 + 事件 + 选中标的详情/K线, 替代原 4 个并发请求
+    async pollMarketData(silent = false) {
+        const reqCode = this.selectedStock ? this.selectedStock.code : '';
+        try {
+            const qs = '/api/market.php?action=poll' + (reqCode ? '&code=' + encodeURIComponent(reqCode) : '');
+            const data = await this.api(qs);
+            this.stocks = data.quotes || [];
+            this.playerCount = data.player_count || 1;
+            this.capitalMultiplier = data.capital_multiplier || 1.0;
+            if (data.events) this.applyEventsBanner(data.events);
+
+            if (!this.selectedStock) {
+                if (this.stocks.length > 0) {
+                    await this.selectStock(this.stocks[0].code);
+                } else {
+                    this.renderStockList();
+                }
+                return;
+            }
+
+            this.renderStockList();
+            // 竞态防护: 请求期间若用户已切换标的, 丢弃旧标的详情/ K 线
+            if (this.selectedStock && this.selectedStock.code === reqCode) {
+                if (data.stock) {
+                    this.selectedStock = data.stock;
+                    this.renderStockDetail();
+                }
+                if (data.candles) {
+                    this.candles = data.candles;
+                    this.drawKLine();
+                }
+            }
+        } catch (err) {
+            if (!silent) this.showToast('同步行情失败: ' + err.message, 'error');
+        }
     }
 
     async fetchMarketQuotes(silent = false) {
@@ -201,18 +232,22 @@ class CyberStockApp {
         }
     }
 
+    applyEventsBanner(events) {
+        this.activeEvents = events || [];
+        const tickerEl = document.getElementById('event-ticker-text');
+        if (!tickerEl) return;
+        const active = this.activeEvents.filter(e => e.is_active);
+        if (active.length === 0) {
+            tickerEl.textContent = '当前市场运行平稳，全服暂无极端行情异动。';
+        } else {
+            tickerEl.textContent = active.map(e => `【${e.title}】${e.content}`).join('   ★   ');
+        }
+    }
+
     async fetchEventsBanner() {
         try {
             const data = await this.api('/api/events.php?action=list&limit=5');
-            this.activeEvents = data.events || [];
-            const tickerEl = document.getElementById('event-ticker-text');
-            if (!tickerEl) return;
-            const active = this.activeEvents.filter(e => e.is_active);
-            if (active.length === 0) {
-                tickerEl.textContent = '当前市场运行平稳，全服暂无极端行情异动。';
-            } else {
-                tickerEl.textContent = active.map(e => `【${e.title}】${e.content}`).join('   ★   ');
-            }
+            this.applyEventsBanner(data.events || []);
         } catch (e) {}
     }
 
@@ -222,6 +257,23 @@ class CyberStockApp {
     renderStockList() {
         const listContainer = document.getElementById('stock-list');
         if (!listContainer) return;
+
+        // 2.1.1: 数据/筛选/排序/自选均未变化时跳过 389 行全量 DOM 重建
+        const listSig = [
+            this.searchKeyword,
+            this.showOnlyWatchlist ? '1' : '0',
+            this.currentSort ? this.currentSort.field : '',
+            this.currentSort ? this.currentSort.order : '',
+            this.selectedStock ? this.selectedStock.code : '',
+            [...this.watchlist].sort().join(','),
+            this.stocks.map(s => [
+                s.code, s.name, s.industry, s.current_price, s.change, s.change_percent,
+                s.tradable ? 1 : 0, s.is_unlocked === false ? 0 : 1, s.is_frozen ? 1 : 0,
+                s.unlock_required_users
+            ].join('~')).join('|')
+        ].join('||');
+        if (listSig === this._stockListSig) return;
+        this._stockListSig = listSig;
 
         if (this.stocks.length === 0) {
             listContainer.innerHTML = '<div style="padding:30px; text-align:center; color:var(--text-secondary); font-size:13px;">正在加载大盘股票列表...</div>';
@@ -302,8 +354,12 @@ class CyberStockApp {
     }
 
     renderStockDetail() {
-        if (!this.selectedStock) return;
+        if (!this.selectedStock) { this._detailSig = null; return; }
         const s = this.selectedStock;
+        // 2.1.1: 详情数据未变化时跳过多节点 DOM 更新
+        const detailSig = JSON.stringify(s);
+        if (detailSig === this._detailSig) return;
+        this._detailSig = detailSig;
 
         const nameEl = document.getElementById('detail-name');
         const codeEl = document.getElementById('detail-code');
@@ -418,6 +474,11 @@ class CyberStockApp {
         const kHeight = kCanvas.clientHeight || 260;
         const vWidth = vCanvas.clientWidth || 600;
         const vHeight = vCanvas.clientHeight || 80;
+
+        // 2.1.1: K 线数据与画布尺寸均未变化时跳过整张 Canvas 重绘
+        const kSig = [dpr, kWidth, kHeight, vWidth, vHeight, this.selectedStock ? this.selectedStock.code : '', JSON.stringify(this.candles)].join('|');
+        if (kSig === this._klineSig) return;
+        this._klineSig = kSig;
 
         kCanvas.width = kWidth * dpr;
         kCanvas.height = kHeight * dpr;
@@ -927,7 +988,11 @@ class CyberStockApp {
             exBtn.title = bound ? '' : '请先绑定 NewAPI 账号';
         }
         this.updateQuotaPreview();
-        this.loadQuotaHistory();
+        // 2.1.1: 兑换记录不在每次资产页轮询(3s)时重复拉取, 进入页面/绑定/兑换后再刷新
+        if (!this._quotaHistoryLoaded) {
+            this._quotaHistoryLoaded = true;
+            this.loadQuotaHistory();
+        }
     }
 
     updateQuotaPreview() {
@@ -1671,8 +1736,6 @@ class CyberStockApp {
     openSettingsModal() {
         const modal = document.getElementById('settings-modal');
         // 同步当前偏好到面板控件
-        const themeSel = document.getElementById('theme-select');
-        if (themeSel) themeSel.value = this.getCurrentTheme();
         const rateSel = document.getElementById('refresh-rate');
         if (rateSel) rateSel.value = String(this.getRefreshRate());
         const langSel = document.getElementById('language-select');
@@ -1687,19 +1750,14 @@ class CyberStockApp {
         if (modal) modal.classList.remove('active');
     }
 
-    // 读取当前主题 (dark / light / festival)
+    // 2.1.1 起固定深色赛博霓虹主题 (浅色/节日主题已移除), 保留方法以兼容旧调用
     getCurrentTheme() {
-        if (document.body.classList.contains('festival-theme')) return 'festival';
-        if (document.body.classList.contains('light-theme')) return 'light';
         return 'dark';
     }
 
-    // 应用主题：切换 body class 并持久化
     applyTheme(theme) {
         document.body.classList.remove('light-theme', 'festival-theme');
-        if (theme === 'light') document.body.classList.add('light-theme');
-        else if (theme === 'festival') document.body.classList.add('festival-theme');
-        try { localStorage.setItem('cyberstock_theme', theme); } catch (e) {}
+        this._klineSig = '';
         this.drawKLine();
     }
 
@@ -1715,12 +1773,7 @@ class CyberStockApp {
         try { localStorage.setItem('cyberstock_refresh_rate', String(v)); } catch (e) {}
         if (this.pollingTimer) clearInterval(this.pollingTimer);
         this.pollingTimer = setInterval(() => {
-            this.fetchMarketQuotes(true);
-            this.fetchEventsBanner();
-            if (this.selectedStock) {
-                this.fetchStockDetail(this.selectedStock.code, true);
-                this.fetchCandles(this.selectedStock.code);
-            }
+            this.pollMarketData(true);
             const activePage = document.querySelector('.page.active');
             if (activePage && activePage.id === 'portfolio-page') this.fetchPortfolio(true);
             if (activePage && activePage.id === 'auto-trade-page') this.fetchAutoTradeStrategies(true);
@@ -1867,6 +1920,7 @@ class CyberStockApp {
                     body: JSON.stringify({ newapi_username: name })
                 });
                 this.showToast(res.message || '绑定成功', 'success');
+                this._quotaHistoryLoaded = false;
                 await this.fetchPortfolio();
             } catch (err) {
                 this.showToast(err.message, 'error');
@@ -1878,6 +1932,7 @@ class CyberStockApp {
             try {
                 await this.api('/api/portfolio.php?action=newapi_unbind', { method: 'POST' });
                 this.showToast('已解除 NewAPI 账号绑定', 'success');
+                this._quotaHistoryLoaded = false;
                 await this.fetchPortfolio();
             } catch (err) {
                 this.showToast(err.message, 'error');
@@ -1908,6 +1963,7 @@ class CyberStockApp {
                 });
                 this.showToast(`兑换成功：$${Number(res.usd_amount).toFixed(4)}（${Number(res.quota_points).toLocaleString('en-US')} 额度点）`, 'success');
                 if (amtEl) amtEl.value = '';
+                this._quotaHistoryLoaded = false;
                 await this.fetchPortfolio();
             } catch (err) {
                 this.showToast(err.message, 'error');
@@ -2045,13 +2101,6 @@ class CyberStockApp {
 
         document.getElementById('logout-btn')?.addEventListener('click', () => this.logout());
 
-        document.getElementById('theme-toggle')?.addEventListener('click', () => {
-            const next = this.getCurrentTheme() === 'light' ? 'dark' : 'light';
-            this.applyTheme(next);
-            const themeSel = document.getElementById('theme-select');
-            if (themeSel) themeSel.value = next;
-        });
-
         // 设置面板开关
         document.getElementById('settings-btn')?.addEventListener('click', () => this.openSettingsModal());
         document.getElementById('close-settings')?.addEventListener('click', () => this.closeSettingsModal());
@@ -2059,8 +2108,6 @@ class CyberStockApp {
         document.getElementById('settings-modal')?.addEventListener('click', (e) => {
             if (e.target && e.target.id === 'settings-modal') this.closeSettingsModal();
         });
-        // 主题切换
-        document.getElementById('theme-select')?.addEventListener('change', (e) => this.applyTheme(e.target.value));
         // 行情刷新速度
         document.getElementById('refresh-rate')?.addEventListener('change', (e) => this.setRefreshRate(e.target.value));
         // 语言切换
@@ -2083,12 +2130,7 @@ class CyberStockApp {
         });
         // 跳过：刷新一次行情，触发服务端按需推进
         document.getElementById('time-skip-btn')?.addEventListener('click', () => {
-            this.fetchMarketQuotes();
-            if (this.selectedStock) {
-                this.fetchStockDetail(this.selectedStock.code, true);
-                this.fetchCandles(this.selectedStock.code);
-            }
-            this.fetchEventsBanner();
+            this.pollMarketData();
             this.showToast('已刷新行情', 'info');
         });
 

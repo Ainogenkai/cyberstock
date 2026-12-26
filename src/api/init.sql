@@ -809,3 +809,19 @@ ON CONFLICT (code) DO NOTHING;
 INSERT INTO market_inventory (stock_code, quantity)
 SELECT code, COALESCE(total_shares, 5000000) FROM stocks WHERE code IN ('USD','JPY')
 ON CONFLICT (stock_code) DO NOTHING;
+
+-- ==============================================================
+-- 2.1.1 性能优化索引 (热查询覆盖; 全部 IF NOT EXISTS 幂等)
+-- ==============================================================
+CREATE INDEX IF NOT EXISTS idx_orders_open_book
+    ON orders (stock_code, direction, price)
+    WHERE status IN ('PENDING', 'PARTIALLY_FILLED') AND remaining_quantity > 0;
+CREATE INDEX IF NOT EXISTS idx_orders_system_open
+    ON orders (stock_code, direction)
+    WHERE is_system = TRUE AND status IN ('PENDING', 'PARTIALLY_FILLED') AND remaining_quantity > 0;
+CREATE INDEX IF NOT EXISTS idx_positions_stock_type
+    ON positions (stock_code, position_type);
+CREATE INDEX IF NOT EXISTS idx_account_ledger_user_time
+    ON account_ledger (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_trades_stock_time
+    ON trades (stock_code, created_at DESC);
